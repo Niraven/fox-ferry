@@ -9,6 +9,10 @@ All notable changes to Handoff Fox are recorded here. The format follows [Keep a
 - Choose the mouse crossing edge from two device diagrams. The other edge brings the pointer back.
 - Show whether Tailscale, SSH, or mouse and keyboard sharing needs attention.
 
+### Removed
+
+- **Fields nothing read, and an icon generator nothing called.** `PeerReply` decoded `docs` and `gliffInstalled` on every reply and no view used either; `LinuxJob.createdAt` and three `CitadelActivity` flags were decoded and dropped on the floor; `script/DrawDesktopLinkIcon.swift` was a one-off generator that the asset and `sips` pipeline replaced. The four hand checks that need real hardware stay, now listed in `docs/DEVELOPMENT.md` instead of being invisible files in `script/`.
+
 ### Fixed
 
 - Mouse and keyboard sharing refreshes once after wake or when an interrupted input connection returns, while respecting Pause.
@@ -18,9 +22,6 @@ All notable changes to Handoff Fox are recorded here. The format follows [Keep a
 - **A job artifact belongs to the run that produced it.** The receiver fingerprints the configured artifact before the run — time, size and inode — and when the run left it untouched it collects nothing and records `artifactStale`, so a save button cannot hand over the previous run's bytes.
 - **The distribution report carries no host details.** It names the distribution and session, and reports counts and messages rather than the host name, project paths, or job output, because the report is meant to be attached to an issue.
 - **The packaged app checks what it bundled.** The build refuses a bundle whose viewer lacks its licence notices or whose icon is missing, in addition to the identifier check.
-
-### Fixed
-
 - **A job no longer keeps running behind a `failed` record.** The monitor records the process group it starts and the kernel's start time for it, and a supervisor that comes back from a dead monitor — or a job recovered after its worker vanished — kills that group and confirms it is gone before the record says `failed`. The start time, not the command text, identifies the process: an earlier version compared `cmdline[0]`, which is the interpreter for any preset with a shebang, so the kill was skipped for every ordinary preset. A recycled PID is left alone.
 - **`ack` says what it did, once.** It answers `confirmed`, `dispatched`, or `rejected`, stores that terminal outcome per ticket so a replay returns the same answer, and refuses a ticket it never knew instead of reporting success for a delivery that never happened. A rejected ticket now acks as rejected rather than confirmed.
 - **A replay checks the file.** `upload-status` and a repeated upload re-hash the destination and report `verified`, rather than repeating a remembered path after the file was moved or changed.
@@ -28,9 +29,6 @@ All notable changes to Handoff Fox are recorded here. The format follows [Keep a
 - **`scrape` gives up past its deadline** instead of letting a slow response outlive the 20 seconds the protocol documents.
 - **Cancel only applies to the device it was for.** A result arriving after the person switched devices no longer overwrites the new device's panel.
 - **The README states the status.** It calls the project an experimental preview, points at the support matrix, and links the release list rather than a stale tag.
-
-### Fixed
-
 - **A saved preset can no longer run a different program than the one it checked.** `save-preset` verified `<project>/name` and stored `name`, which `exec` resolved through `PATH`. It now stores `./name`, so the file that was checked is the file that runs; a bare name from the Linux owner's own configuration keeps its old meaning.
 - **An upgrade keeps the viewer and the settings it had.** The viewer cache key now covers how the viewer is packaged rather than only which source it came from, so a warm `.build/mac-gliff` cannot hand the app a viewer with the old identifier, and the build refuses a bundled viewer whose identifier is wrong. The app also copies its preferences out of the previous bundle-identifier domain once, without overwriting anything already set.
 - **The preset contract is stated as it is.** `SECURITY.md` promised that arguments are never accepted from a request; `save-preset` does accept them, bounded to an executable already inside the project. The document now describes that, including what it does and does not protect against.
