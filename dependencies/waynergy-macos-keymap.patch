@@ -1,21 +1,41 @@
 diff --git a/README.md b/README.md
-index 3a23134..81a29d8 100644
+index 3a23134..2e3d192 100644
 --- a/README.md
 +++ b/README.md
-@@ -214,6 +214,13 @@ on my own systems) in `doc/xkb/keycodes/win`.
+@@ -214,6 +214,15 @@ on my own systems) in `doc/xkb/keycodes/win`.
  The same issue of keycodes applies here; see `doc/xkb/keycodes/mac` for
  a usable configuration.
  
 +When the primary is Deskflow on macOS and the client uses the Wayland `wlr`
-+backend, set `macos_keymap = true` to translate Mac physical key positions to
-+the active compositor layout. Leave `syn_raw_key_codes` enabled and keep
-+`wl_keyboard_map = true` to use the compositor's layout. Existing explicit
-+`[raw-keymap]` entries still apply after the preset. Unmapped positions in
-+the preset are ignored.
++backend, set `macos_keymap = true` to translate Mac physical key positions
++(including both left and right modifiers) to the active compositor layout.
++Leave `syn_raw_key_codes` enabled and keep `wl_keyboard_map = true` to use
++the compositor's layout; incomplete transient virtual-keyboard maps (such as
++those briefly created by `wtype`) are ignored in favor of a full XKB layout.
++Existing explicit `[raw-keymap]` entries still apply after the preset. Unmapped
++positions in the preset are ignored.
 +
  ###### Generating custom keycode sections
  
  If everything is still broken, using `waynergy-mapper -x $NAME` will generate
+diff --git a/include/macos_keymap.h b/include/macos_keymap.h
+new file mode 100644
+index 0000000..4517970
+--- /dev/null
++++ b/include/macos_keymap.h
+@@ -0,0 +1,12 @@
++#ifndef WAYNERGY_MACOS_KEYMAP_H
++#define WAYNERGY_MACOS_KEYMAP_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <xkbcommon/xkbcommon.h>
++
++void fill_macos_keymap(struct xkb_keymap *keymap, int *buttons, size_t count);
++bool is_usable_seat_keymap(const char *keymap_str);
++char *compile_default_keymap(void);
++
++#endif
 diff --git a/meson.build b/meson.build
 index 56f3db6..9068267 100644
 --- a/meson.build
@@ -43,48 +63,12 @@ index 56f3db6..9068267 100644
  executable(
    'waynergy', 
    src_c, 
-diff --git a/src/wl_input.c b/src/wl_input.c
-index 8a245a6..cae9944 100644
---- a/src/wl_input.c
-+++ b/src/wl_input.c
-@@ -3,6 +3,7 @@
- #include <stdbool.h>
- #include "log.h"
- #include "fdio_full.h"
-+#include "macos_keymap.h"
- #include <xkbcommon/xkbcommon.h>
- 
- 
-@@ -94,6 +95,8 @@ static void load_raw_keymap(struct wlContext *ctx)
- 	for (i = 0; i < ctx->input.key_count; ++i) {
- 		ctx->input.raw_keymap[i] = i + offset;
- 	}
-+	if (configTryBool("macos_keymap", false) && configTryBool("syn_raw_key_codes", true))
-+		fill_macos_keymap(ctx->input.xkb_map, ctx->input.raw_keymap, ctx->input.key_count);
- 	/* and second pass -- store any actually mappings, apply offset */
- 	offset_on_explicit = configTryBool("raw-keymap/offset_on_explicit", true);
- 	for (i = 0; i < count; ++i) {
-diff --git a/include/macos_keymap.h b/include/macos_keymap.h
-new file mode 100644
-index 0000000..e73a5e4
---- /dev/null
-+++ b/include/macos_keymap.h
-@@ -0,0 +1,9 @@
-+#ifndef WAYNERGY_MACOS_KEYMAP_H
-+#define WAYNERGY_MACOS_KEYMAP_H
-+
-+#include <stddef.h>
-+#include <xkbcommon/xkbcommon.h>
-+
-+void fill_macos_keymap(struct xkb_keymap *keymap, int *buttons, size_t count);
-+
-+#endif
 diff --git a/src/macos_keymap.c b/src/macos_keymap.c
 new file mode 100644
-index 0000000..bb565d2
+index 0000000..3fb80a3
 --- /dev/null
 +++ b/src/macos_keymap.c
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,172 @@
 +#include "macos_keymap.h"
 +
 +/* The names come from doc/xkb/keycodes/mac. Those codes add seven to
@@ -146,11 +130,15 @@ index 0000000..bb565d2
 +	{  51, "TLDE" },
 +	{  52, "BKSP" },
 +	{  54, "ESC" },
++	{  55, "RWIN" },
 +	{  56, "LWIN" },
 +	{  57, "LFSH" },
 +	{  58, "CAPS" },
 +	{  59, "LALT" },
 +	{  60, "LCTL" },
++	{  61, "RTSH" },
++	{  62, "RALT" },
++	{  63, "RCTL" },
 +	{  66, "KPDL" },
 +	{  68, "KPMU" },
 +	{  70, "KPAD" },
@@ -210,16 +198,223 @@ index 0000000..bb565d2
 +			buttons[button] = (int)code;
 +	}
 +}
++
++bool is_usable_seat_keymap(const char *keymap_str)
++{
++	if (!keymap_str || !*keymap_str)
++		return false;
++
++	struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
++	if (!ctx)
++		return false;
++
++	struct xkb_keymap *map = xkb_keymap_new_from_string(
++		ctx, keymap_str, XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
++	bool usable = false;
++	if (map) {
++		/* Reject transient single- or few-key virtual keymaps (e.g. wtype)
++		 * that lack standard keyboard positions and modifiers. */
++		usable = xkb_keymap_key_by_name(map, "AC01") != XKB_KEYCODE_INVALID &&
++		         xkb_keymap_key_by_name(map, "SPCE") != XKB_KEYCODE_INVALID &&
++		         xkb_keymap_key_by_name(map, "LALT") != XKB_KEYCODE_INVALID &&
++		         xkb_keymap_key_by_name(map, "RTRN") != XKB_KEYCODE_INVALID;
++		xkb_keymap_unref(map);
++	}
++	xkb_context_unref(ctx);
++	return usable;
++}
++
++char *compile_default_keymap(void)
++{
++	struct xkb_context *ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
++	if (!ctx)
++		return NULL;
++
++	struct xkb_rule_names names = { .layout = "us" };
++	struct xkb_keymap *map = xkb_keymap_new_from_names(
++		ctx, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);
++	char *str = NULL;
++	if (map) {
++		str = xkb_keymap_get_as_string(map, XKB_KEYMAP_FORMAT_TEXT_V1);
++		xkb_keymap_unref(map);
++	}
++	xkb_context_unref(ctx);
++	return str;
++}
+diff --git a/src/wayland.c b/src/wayland.c
+index 7d91bcd..034856a 100644
+--- a/src/wayland.c
++++ b/src/wayland.c
+@@ -13,6 +13,7 @@
+ #include "ssb.h"
+ #include "xmem.h"
+ #include "wayland.h"
++#include "macos_keymap.h"
+ #include <stdbool.h>
+ #include "log.h"
+ #include "sig.h"
+@@ -363,6 +364,12 @@ static void keyboard_keymap(void *data, struct wl_keyboard *wl_kb, uint32_t form
+ 
+ 	buf = xcalloc(size + 1, 1);
+ 	memcpy(buf, map, size);
++	if (!is_usable_seat_keymap(buf)) {
++		logWarn("Ignoring incomplete transient seat keymap");
++		free(buf);
++		munmap(map, size);
++		goto cleanup;
++	}
+ 	free(ctx->kb_map);
+ 	ctx->kb_map = buf;
+ 	buf = NULL;
+diff --git a/src/wl_input.c b/src/wl_input.c
+index 8a245a6..95473ac 100644
+--- a/src/wl_input.c
++++ b/src/wl_input.c
+@@ -3,6 +3,7 @@
+ #include <stdbool.h>
+ #include "log.h"
+ #include "fdio_full.h"
++#include "macos_keymap.h"
+ #include <xkbcommon/xkbcommon.h>
+ 
+ 
+@@ -94,6 +95,8 @@ static void load_raw_keymap(struct wlContext *ctx)
+ 	for (i = 0; i < ctx->input.key_count; ++i) {
+ 		ctx->input.raw_keymap[i] = i + offset;
+ 	}
++	if (configTryBool("macos_keymap", false) && configTryBool("syn_raw_key_codes", true))
++		fill_macos_keymap(ctx->input.xkb_map, ctx->input.raw_keymap, ctx->input.key_count);
+ 	/* and second pass -- store any actually mappings, apply offset */
+ 	offset_on_explicit = configTryBool("raw-keymap/offset_on_explicit", true);
+ 	for (i = 0; i < count; ++i) {
+@@ -177,18 +180,36 @@ static void load_id_keymap(struct wlContext *ctx)
+ int wlKeySetConfigLayout(struct wlContext *ctx)
+ {
+ 	int ret = 0;
++	char *keymap_str = configTryStringFull("xkb_keymap", NULL);
+ 
+-	/* ensure that we've given everything a chance to give us a proper
+-	   default */
+-	if (!ctx->kb_map) {
+-		wl_display_dispatch(ctx->display);
+-		wl_display_roundtrip(ctx->display);
++	if (!keymap_str) {
++		bool use_seat_map = configTryBool("wl_keyboard_map", true);
++		/* ensure that we've given everything a chance to give us a proper
++		   default when no explicit xkb_keymap file is configured */
++		if (!ctx->kb_map && use_seat_map) {
++			wl_display_roundtrip(ctx->display);
++		}
++		if (ctx->kb_map && is_usable_seat_keymap(ctx->kb_map)) {
++			logDbg("Will default to map %s", ctx->kb_map);
++			keymap_str = xstrdup(ctx->kb_map);
++		} else {
++			if (use_seat_map) {
++				logWarn("Seat keymap unavailable or incomplete; falling back to default US XKB keymap");
++			} else {
++				logDbg("Using default US XKB keymap");
++			}
++			keymap_str = compile_default_keymap();
++		}
++	}
++	if (!keymap_str) {
++		logErr("Could not obtain a usable XKB keymap");
++		return 1;
++	}
++	if (!local_mod_init(ctx, keymap_str)) {
++		logErr("Could not initialize XKB state from keymap");
++		free(keymap_str);
++		return 1;
+ 	}
+-
+-	char *default_map = ctx->kb_map;
+-	logDbg("Will default to map %s", default_map);
+-	char *keymap_str = configTryStringFull("xkb_keymap", default_map);
+-	local_mod_init(ctx, keymap_str);
+ 	ret = !ctx->input.key_map(&ctx->input, keymap_str);
+ 	ctx->input.key_press_state_len = 0;
+ 	load_raw_keymap(ctx);
+@@ -202,6 +223,14 @@ void wlKeyRaw(struct wlContext *ctx, int key, int state)
+ {
+ 	size_t i;
+ 
++	/* XKB keycodes map to Linux evdev keycodes via (key - 8). Keycodes <= 8
++	 * would underflow uint32_t (or emit KEY_RESERVED = 0), which wraps back
++	 * to xkb_keycode 0 / NoSymbol in compositors like Hyprland. */
++	if (key <= 8) {
++		logDbg("Ignoring invalid XKB keycode %d (<= 8)", key);
++		return;
++	}
++
+ 	/* keep track of raw keystate size */
+ 	if (key >= ctx->input.key_press_state_len) {
+ 		logDbg("Resizing key press state array from %zu to %zu", ctx->input.key_press_state_len, key + 1);
+@@ -238,11 +267,11 @@ void wlKey(struct wlContext *ctx, int key, int id, int state)
+ {
+ 	int oldkey = key;
+ 
+-	if ((id < ctx->input.id_count) && ctx->input.id_keymap_valid[id]) {
++	if ((id >= 0) && (id < ctx->input.id_count) && ctx->input.id_keymap_valid[id]) {
+ 		key = ctx->input.id_keymap[id];
+ 		logDbg("Key %d remapped to %d by id %d", oldkey, key, id);
+ 	} else {
+-		if (key >= ctx->input.key_count) {
++		if (key < 0 || key >= ctx->input.key_count) {
+ 			logWarn("Key %d outside configured keymap, dropping", key);
+ 			return;
+ 		}
+@@ -251,8 +280,8 @@ void wlKey(struct wlContext *ctx, int key, int id, int state)
+ 			logDbg("Key %d remapped to %d", oldkey, key);
+ 		}
+ 	}
+-	if (key == -1) {
+-		logDbg("Dropping key mapped to -1");
++	if (key <= 8) {
++		logDbg("Dropping unmapped or invalid key %d (mapped to %d)", oldkey, key);
+ 		return;
+ 	}
+ 	wlKeyRaw(ctx, key, state);
+diff --git a/src/wl_input_wlr.c b/src/wl_input_wlr.c
+index 2dee4b2..efc8ff7 100644
+--- a/src/wl_input_wlr.c
++++ b/src/wl_input_wlr.c
+@@ -39,8 +39,15 @@ static void key(struct wlInput *input, int key, int state)
+ 	xkb_mod_mask_t latched = xkb_state_serialize_mods(input->xkb_state, XKB_STATE_MODS_LATCHED);
+ 	xkb_mod_mask_t locked = xkb_state_serialize_mods(input->xkb_state, XKB_STATE_MODS_LOCKED);
+ 	xkb_layout_index_t group = xkb_state_serialize_layout(input->xkb_state, XKB_STATE_LAYOUT_EFFECTIVE);
+-	zwp_virtual_keyboard_v1_key(wlr->keyboard, wlTS(input->wl_ctx), key - 8, state);
+-	zwp_virtual_keyboard_v1_modifiers(wlr->keyboard, depressed, latched, locked, group);
++	if (state) {
++		/* On press, update modifiers first so compositors evaluating
++		 * modifier-key bindings see the active modifier mask. */
++		zwp_virtual_keyboard_v1_modifiers(wlr->keyboard, depressed, latched, locked, group);
++		zwp_virtual_keyboard_v1_key(wlr->keyboard, wlTS(input->wl_ctx), key - 8, state);
++	} else {
++		zwp_virtual_keyboard_v1_key(wlr->keyboard, wlTS(input->wl_ctx), key - 8, state);
++		zwp_virtual_keyboard_v1_modifiers(wlr->keyboard, depressed, latched, locked, group);
++	}
+ 	wlDisplayFlush(input->wl_ctx);
+ }
+ 
 diff --git a/test/macos_keymap.c b/test/macos_keymap.c
 new file mode 100644
-index 0000000..e862d85
+index 0000000..639f35e
 --- /dev/null
 +++ b/test/macos_keymap.c
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,58 @@
 +#include <assert.h>
++#include <stdlib.h>
 +#include <xkbcommon/xkbcommon.h>
 +#include <xkbcommon/xkbcommon-keysyms.h>
 +#include "macos_keymap.h"
++
++static const char TINY_WTYPE_KEYMAP[] =
++	"xkb_keymap {\n"
++	"  xkb_keycodes \"minimal\" { minimum = 8; maximum = 9; <K1> = 9; };\n"
++	"  xkb_types \"minimal\" { virtual_modifiers Alt; type \"ONE_LEVEL\" { modifiers = none; }; };\n"
++	"  xkb_compatibility \"minimal\" { interpret Any+AnyOf(all) { action= SetMods(modifiers=modMapMods); }; };\n"
++	"  xkb_symbols \"minimal\" { key <K1> { [ Alt_R ] }; };\n"
++	"};\n";
 +
 +int main(void)
 +{
@@ -233,17 +428,33 @@ index 0000000..e862d85
 +	int buttons[256];
 +	fill_macos_keymap(keymap, buttons, sizeof(buttons) / sizeof(buttons[0]));
 +	assert(buttons[0] == -1);
++	assert(buttons[64] == -1);
 +	assert(buttons[255] == -1);
 +	assert(xkb_state_key_get_one_sym(state, buttons[1]) == XKB_KEY_a);
 +	assert(xkb_state_key_get_one_sym(state, buttons[15]) == XKB_KEY_e);
 +	assert(xkb_state_key_get_one_sym(state, buttons[16]) == XKB_KEY_r);
 +	assert(xkb_state_key_get_one_sym(state, buttons[45]) == XKB_KEY_slash);
 +	assert(xkb_state_key_get_one_sym(state, buttons[54]) == XKB_KEY_Escape);
++	assert(xkb_state_key_get_one_sym(state, buttons[55]) == XKB_KEY_Super_R);
 +	assert(xkb_state_key_get_one_sym(state, buttons[56]) == XKB_KEY_Super_L);
 +	assert(xkb_state_key_get_one_sym(state, buttons[59]) == XKB_KEY_Alt_L);
++	assert(xkb_state_key_get_one_sym(state, buttons[61]) == XKB_KEY_Shift_R);
++	assert(xkb_state_key_get_one_sym(state, buttons[62]) == XKB_KEY_Alt_R);
++	assert(xkb_state_key_get_one_sym(state, buttons[63]) == XKB_KEY_Control_R);
++	assert(xkb_state_key_get_one_sym(state, buttons[102]) == XKB_KEY_F9);
 +	xkb_state_update_key(state, buttons[57], XKB_KEY_DOWN);
 +	assert(xkb_state_key_get_one_sym(state, buttons[1]) == XKB_KEY_A);
 +	assert(xkb_state_key_get_one_sym(state, buttons[45]) == XKB_KEY_question);
++
++	/* Guard against tiny virtual-keyboard keymaps (e.g. wtype/voxtype) */
++	assert(!is_usable_seat_keymap(NULL));
++	assert(!is_usable_seat_keymap(""));
++	assert(!is_usable_seat_keymap(TINY_WTYPE_KEYMAP));
++	char *compiled = compile_default_keymap();
++	assert(compiled != NULL);
++	assert(is_usable_seat_keymap(compiled));
++	free(compiled);
++
 +	xkb_state_unref(state);
 +	xkb_keymap_unref(keymap);
 +	xkb_context_unref(context);
