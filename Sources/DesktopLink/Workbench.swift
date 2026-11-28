@@ -253,8 +253,19 @@ final class WorkbenchModel: ObservableObject {
     }
 
     /// Refresh reachability as the panel opens and leave the authenticated session warm.
+    /// Runs off the user-request path so opening a panel does not lock Send file
+    /// or publish an action error if Linux is asleep.
     func prewarm() async {
-        await send(PeerRequest(action: "pair"), label: "Contacting Linux")
+        guard let address = selected, running == nil else { return }
+        noteChecking(address)
+        do {
+            _ = try await Task.detached(priority: .utility) {
+                try PeerClient.request(PeerRequest(action: "pair"), on: address)
+            }.value
+            if selected == address { noteReachable(address) }
+        } catch {
+            if selected == address { noteUnreachable(address, error: error) }
+        }
     }
 
     func clearPairingError() {
