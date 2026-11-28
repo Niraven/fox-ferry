@@ -137,7 +137,7 @@ enum PeerClient {
                           "-o", "ServerAliveCountMax=2", "-o", "ForwardAgent=no",
                           "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
                           "-o", "ControlMaster=auto",
-                          "-o", "ControlPath=\(controlPath(for: address, config: config))",
+                          "-S", controlPath(for: address, config: config),
                           "-o", "ControlPersist=60",
                           "--", address, command]
     }

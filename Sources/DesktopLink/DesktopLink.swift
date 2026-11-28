@@ -383,6 +383,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
             window.isFloatingPanel = true
             window.hidesOnDeactivate = false
             let view = NSHostingController(rootView: QuickActions(model: workbenchModel, desktop: desktop, inbox: inbox,
+                input: model,
                 close: { [weak window] in window?.orderOut(nil) },
                 workbench: { [weak self] in self?.showWorkbench() }))
             view.sizingOptions = [.preferredContentSize]
@@ -392,6 +393,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         }
         NSApp.activate()
         quickWindow?.makeKeyAndOrderFront(nil)
+        Task { await workbenchModel.prewarm() }
     }
 
     private func redraw(lift: CGFloat = 0) {

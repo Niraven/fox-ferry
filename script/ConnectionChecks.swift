@@ -4,6 +4,19 @@ import Foundation
 struct ConnectionChecks {
     @MainActor
     static func main() throws {
+        let args = try PeerClient.sshArguments(address: "linux-check", command: "true")
+        let config = Process()
+        let output = Pipe()
+        config.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        config.arguments = ["-G", "-F", "/dev/null"] + args
+        config.standardOutput = output
+        config.standardError = FileHandle.nullDevice
+        try config.run()
+        let resolved = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        config.waitUntilExit()
+        precondition(config.terminationStatus == 0)
+        precondition(resolved.contains("controlpath \(PeerClient.controlPath(for: "linux-check", config: nil))"))
+
         let ready = try decode("""
             {"version":1,"ok":true,"system":"Linux","desktopStatus":"ready","clipboardAvailable":true}
             """)
