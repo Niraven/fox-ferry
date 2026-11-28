@@ -18,6 +18,49 @@ struct InputStatus: Equatable, Sendable {
     }
 }
 
+struct InputLink: Equatable, Sendable {
+    let serverPID: String?
+    let tunnelPID: String?
+    let connected: Bool
+
+    var status: InputStatus {
+        InputStatus(serverRunning: serverPID != nil, tunnelRunning: tunnelPID != nil, connected: connected)
+    }
+}
+
+struct InputRecovery {
+    private var previous: InputLink?
+    private var restartPending = false
+    private var attempts = 0
+    private var retryAfter: TimeInterval = 0
+
+    mutating func requestRestart() {
+        restartPending = true
+        attempts = 0
+        retryAfter = 0
+    }
+
+    mutating func shouldRestart(for link: InputLink, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        if let previous {
+            let replacedTunnel = previous.tunnelPID != nil && previous.tunnelPID != link.tunnelPID
+            let lostSocket = previous.connected && !link.connected && previous.serverPID == link.serverPID
+            if replacedTunnel || lostSocket { requestRestart() }
+        }
+        previous = link
+        guard restartPending, now >= retryAfter, link.connected,
+              link.serverPID != nil, link.tunnelPID != nil else { return false }
+        restartPending = false
+        attempts += 1
+        return true
+    }
+
+    mutating func restartFailed(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard attempts < 3 else { return }
+        restartPending = true
+        retryAfter = now + 8
+    }
+}
+
 struct CitadelActivity: Decodable, Equatable, Sendable {
     let scraperReady: Bool
     let hermesActive: Bool
@@ -61,6 +104,10 @@ enum InputService {
     }
 
     static func status() -> InputStatus {
+        link().status
+    }
+
+    static func link() -> InputLink {
         let serverPID = pid(of: server)
         let tunnelPID = pid(of: tunnel)
         let established: Bool
@@ -71,8 +118,13 @@ enum InputService {
         } else {
             established = false
         }
-        return InputStatus(serverRunning: serverPID != nil,
-                           tunnelRunning: tunnelPID != nil, connected: established)
+        return InputLink(serverPID: serverPID, tunnelPID: tunnelPID, connected: established)
+    }
+
+    static func restartAfterReconnect(_ link: InputLink) -> Bool {
+        guard let expectedServer = link.serverPID, let expectedTunnel = link.tunnelPID,
+              pid(of: server) == expectedServer, pid(of: tunnel) == expectedTunnel else { return false }
+        return run("/bin/launchctl", ["kickstart", "-k", "\(domain)/\(server)"]).code == 0
     }
 
     static func activity(on address: String) -> CitadelActivity? {

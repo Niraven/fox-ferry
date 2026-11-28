@@ -7,7 +7,7 @@
 - `./script/build_and_run.sh --package` emits `dist/Handoff Fox.zip` for local testing.
 - `./script/install_peer.sh` and `./script/install_omarchy.sh` install the Linux-side receiver and tray when run on Linux.
 
-The Mac menu uses SwiftUI and AppKit. The Linux tray uses GTK 4 and D-Bus. The versioned receiver protocol runs over verified OpenSSH. Building the Mac app packages the Gliff viewer and its runtime inside the app.
+The Mac menu uses SwiftUI and AppKit. The Linux tray uses GTK 4 and D-Bus. The versioned receiver protocol runs over verified OpenSSH. The Mac app ships **Open Desktop** as a bundled viewer built from mac-gliff, with its runtime and third-party notices.
 
 GitHub Actions runs `bash script/check_mac.sh` on macOS and the receiver regression suite on Ubuntu. Use those same commands to reproduce a failure locally. The tests use temporary state and the workflow needs read access to the source.
 
@@ -15,7 +15,7 @@ The Mac panel, Omarchy tray card, and [motion previews](../previews/fox-motion.h
 
 ## Update upstream components
 
-The viewer builds from a checksum-pinned mac-gliff source release. `dependencies/mac-gliff-window-title.patch` adds the window title and Actual Size options. Retest both scaling modes and pointer alignment when updating the patch. Video, input, and reconnect come from upstream.
+Open Desktop builds from a checksum-pinned mac-gliff source release. `dependencies/mac-gliff-window-title.patch` adds the Handoff Fox window title, Actual Size and reconnect behavior. Retest both scaling modes, pointer alignment and reconnect after an outage when updating the patch. Streaming and input use the upstream viewer and Linux server.
 
 Use `./script/install_mac_gliff.sh --latest` to check for a new release. Review the source, update the source release and checksums in `dependencies/mac-gliff.json`, and package with `./script/build_and_run.sh --package`. The build checks that the patch applies before compiling. Smoke-test Mirror, Private Screen, keyboard and reconnect against the Linux server version before publishing. [mac-gliff releases](https://github.com/teomurgi/mac-gliff/releases) · [Linux Gliff upstream](https://github.com/omacom/gliff)
 

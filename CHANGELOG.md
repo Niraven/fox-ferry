@@ -6,6 +6,9 @@ All notable changes to Handoff Fox are recorded here. The format follows [Keep a
 
 ### Fixed
 
+- Mouse and keyboard sharing refreshes once after wake or when an interrupted input connection returns, while respecting Pause.
+- An open desktop keeps trying to reconnect after a network interruption, with longer waits between attempts.
+- The bundled Open Desktop viewer uses the Handoff Fox icon. Setup and connection messages use the same name as the menu.
 - **Opening something on Linux is confirmed, not assumed.** A program that hands the work to the session now has 2.5 seconds to say it failed; a non-zero exit raises instead of recording a delivery, and a link whose opener failed leaves no receipt so it can be retried. A program that keeps running is still reported as dispatched.
 - **A job artifact belongs to the run that produced it.** The receiver fingerprints the configured artifact before the run — time, size and inode — and when the run left it untouched it collects nothing and records `artifactStale`, so a save button cannot hand over the previous run's bytes.
 - **The distribution report carries no host details.** It names the distribution and session, and reports counts and messages rather than the host name, project paths, or job output, because the report is meant to be attached to an issue.

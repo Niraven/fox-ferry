@@ -65,15 +65,20 @@ PLIST
 /usr/bin/plutil -lint "$bundle/Contents/Info.plist"
 helpers="$bundle/Contents/Helpers"
 mkdir -p "$helpers"
-/usr/bin/ditto --norsrc --noextattr "$viewer" "$helpers/Handoff Fox Desktop.app"
-/usr/bin/plutil -extract CFBundleIdentifier raw "$helpers/Handoff Fox Desktop.app/Contents/Info.plist" \
+embedded_viewer="$helpers/Handoff Fox Desktop.app"
+/usr/bin/ditto --norsrc --noextattr "$viewer" "$embedded_viewer"
+viewer_plist="$embedded_viewer/Contents/Info.plist"
+/usr/bin/plutil -extract CFBundleIdentifier raw "$viewer_plist" \
     | grep -Fx "$identifier.viewer" >/dev/null \
     || { echo "The bundled viewer has the wrong identifier. Remove .build/mac-gliff and rebuild." >&2; exit 1; }
 for notice in mac-gliff-LICENSE mac-gliff-NOTICE; do
-    test -s "$helpers/Handoff Fox Desktop.app/Contents/Resources/Notices/$notice" \
+    test -s "$embedded_viewer/Contents/Resources/Notices/$notice" \
         || { echo "The bundled viewer is missing its $notice file." >&2; exit 1; }
 done
 test -s "$bundle/Contents/Resources/DesktopLink.icns" || { echo "The app icon is missing." >&2; exit 1; }
+install -m 644 "$bundle/Contents/Resources/DesktopLink.icns" "$embedded_viewer/Contents/Resources/DesktopLink.icns"
+/usr/bin/plutil -replace CFBundleIconFile -string DesktopLink.icns "$viewer_plist"
+/usr/bin/codesign --force --sign - "$embedded_viewer"
 /usr/bin/codesign --force --sign - "$bundle"
 /usr/bin/codesign --verify --deep --strict "$bundle"
 if [[ "$mode" == --package ]]; then

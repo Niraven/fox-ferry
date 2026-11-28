@@ -32,7 +32,7 @@ struct QuickActions: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "display")
-                            Text("Resume Desktop")
+                            Text(desktop.activeHost == desktopPeer ? "Resume Desktop" : "Open Desktop")
                             Text("· \(model.deviceName(desktopPeer))")
                                 .foregroundStyle(palette.onAccent.opacity(0.7))
                             Spacer(minLength: 0)

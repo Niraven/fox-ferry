@@ -13,7 +13,29 @@
  }
  
  /// The launcher chord ships on for macOS — on Linux the real super keys
-@@ -381,13 +387,13 @@
+@@ -210,7 +216,7 @@
+     retries: Cell<u32>,
+     /// Retained across slow reconnect attempts until a connection succeeds.
+     last_error: RefCell<Option<String>>,
+-    /// Automatic reconnects have given up; selecting the tab tries again.
++    /// A compatibility error stopped reconnecting; selecting the tab tries again.
+     gave_up: Cell<bool>,
+     /// Recorded in the config on the first successful connect.
+     remembered: Cell<bool>,
+@@ -252,6 +258,12 @@
+         self.resize_scale.set(0.0);
+     }
+ 
++    fn cancel_connection(&self) {
++        // Invalidate pending reconnects and close the worker's input.
++        self.generation.set(self.generation.get() + 1);
++        self.input_tx.borrow_mut().take();
++    }
++
+     fn new(endpoint: Endpoint) -> Self {
+         Self {
+             name: machine_name(&endpoint).to_string(),
+@@ -381,13 +393,13 @@
  fn build_ui(app: &adw::Application, cli: &Cli) {
      let window = adw::ApplicationWindow::builder()
          .application(app)
@@ -29,7 +51,7 @@
          // On Linux closing is the compositor's job, and a stray click on an
          // X in the middle of a remote session is a bad surprise. A macOS
          // window is CSD: its traffic lights are the header bar's start
-@@ -482,10 +488,10 @@
+@@ -482,10 +494,10 @@
          .content_fit(gtk::ContentFit::Fill)
          .css_classes(["video"])
          .build();
@@ -42,7 +64,7 @@
      #[cfg(target_os = "macos")]
      let tier_stack = {
          let stack = gtk::Stack::new();
-@@ -506,6 +512,9 @@
+@@ -506,6 +518,9 @@
          }
      };
  
@@ -52,7 +74,27 @@
      let transfers = Rc::new(clipboard_ui::TransferBars::new());
      let overlay = gtk::Overlay::new();
      overlay.set_child(Some(&video));
-@@ -1396,7 +1405,12 @@
+@@ -562,6 +577,19 @@
+         keymap: keymap::watch(),
+     });
+ 
++    window.connect_close_request({
++        let ui = Rc::downgrade(&ui);
++        move |_| {
++            if let Some(ui) = ui.upgrade() {
++                release_pressed_keys(&ui);
++                for session in ui.sessions.borrow().iter() {
++                    session.cancel_connection();
++                }
++            }
++            glib::Propagation::Proceed
++        }
++    });
++
+     let hotkey = Hotkey::parse(&cli.release_hotkey).unwrap_or_else(|e| {
+         tracing::warn!(error = %e, "invalid --release-hotkey; shortcut release disabled");
+         Hotkey::None
+@@ -1396,7 +1424,12 @@
              save_config(ui, &config);
          }
      }
@@ -66,7 +108,7 @@
      show_status(ui, &s.status.borrow());
      ui.stats.set_text(&s.stats.borrow());
      #[cfg(target_os = "macos")]
-@@ -1430,7 +1444,8 @@
+@@ -1430,7 +1463,8 @@
      release_pressed_keys(ui);
      let previous = ui.active.take();
      revoke_local_offer(previous.as_ref(), ui.cli.no_clipboard);
@@ -76,7 +118,75 @@
      show_status(ui, "Not connected");
      ui.stats.set_text("");
      ui.frame.clear();
-@@ -1746,9 +1761,10 @@
+@@ -1452,10 +1486,7 @@
+     if was_active {
+         release_pressed_keys(ui);
+     }
+-    // Bumping the generation stops its pollers and pending reconnects, and
+-    // dropping the sender closes the worker's input, which ends it.
+-    s.generation.set(s.generation.get() + 1);
+-    s.input_tx.borrow_mut().take();
++    s.cancel_connection();
+     ui.transfers.clear_connection(s.conn.get());
+     #[cfg(target_os = "macos")]
+     s.last_frame.borrow_mut().take();
+@@ -1660,7 +1691,10 @@
+     poll_status(ui, s, status_rx, generation);
+ }
+ 
+-const MAX_RETRIES: u32 = 5;
++fn reconnect_delay(attempt: u32) -> Duration {
++    let exponent = attempt.saturating_sub(1).min(5);
++    Duration::from_millis((1500_u64 << exponent).min(30_000))
++}
+ 
+ /// Add the session's machine to the remembered list, and to the ones to
+ /// reconnect when the window opens again, once per session. The connected
+@@ -1676,11 +1710,11 @@
+     refresh_tabs(ui);
+ }
+ 
+-/// Schedule a reconnect after a short delay, unless we have exhausted retries.
++/// Schedule a reconnect while the session is open.
+ /// The status keeps the error that ended the connection, if any, so it stays
+ /// on screen while the reconnects run.
+ fn schedule_reconnect(ui: Rc<App>, s: Rc<Session>, generation: u64, error: Option<&str>) {
+-    let n = s.retries.get() + 1;
++    let n = s.retries.get().saturating_add(1);
+     s.retries.set(n);
+     if let Some(error) = error {
+         *s.last_error.borrow_mut() = Some(error.to_owned());
+@@ -1690,11 +1724,11 @@
+         &s,
+         &reconnect_status(s.last_error.borrow().as_deref(), n),
+     );
+-    if n > MAX_RETRIES {
+-        s.gave_up.set(true);
+-        return;
+-    }
+-    glib::timeout_add_local_once(Duration::from_millis(1500), move || {
++    let (ui, s) = (Rc::downgrade(&ui), Rc::downgrade(&s));
++    glib::timeout_add_local_once(reconnect_delay(n), move || {
++        let (Some(ui), Some(s)) = (ui.upgrade(), s.upgrade()) else {
++            return;
++        };
+         if s.generation.get() == generation {
+             start_session(ui, s);
+         }
+@@ -1712,11 +1746,7 @@
+ /// The status for reconnect `attempt`, under the error that ended the
+ /// connection, if any.
+ fn reconnect_status(error: Option<&str>, attempt: u32) -> String {
+-    let next = if attempt > MAX_RETRIES {
+-        "Disconnected — click the tab to reconnect".to_string()
+-    } else {
+-        format!("Reconnecting… (attempt {attempt})")
+-    };
++    let next = format!("Reconnecting… (attempt {attempt})");
+     match error {
+         Some(e) => format!("Error: {e}\n{next}"),
+         None => next,
+@@ -1746,9 +1776,10 @@
              // Geometry follows the frame that really paints, so the
              // pointer never maps against a picture that is not on
              // screen (a newer config, or a failed import).
@@ -89,7 +199,7 @@
                  s.stream_scale.set((p.scale_milli.max(1) as f32) / 1000.0);
              }
          }
-@@ -2085,13 +2101,10 @@
+@@ -2085,13 +2116,10 @@
      }
      let device = device_scale(ui);
      let (aw, ah) = (ui.video.width() as f64, ui.video.height() as f64);
@@ -105,7 +215,7 @@
      let scale = s.stream_scale.get().max(0.01) as f64;
      (px / scale, py / scale)
  }
-@@ -3003,6 +3016,9 @@
+@@ -3003,6 +3031,9 @@
  /// differs from the last request. The view comes from the latest
  /// StreamConfig, falling back to the last painted frame.
  fn request_zoom(ui: &App) {
@@ -115,7 +225,7 @@
      let Some(s) = active(ui) else {
          return;
      };
-@@ -3012,7 +3028,7 @@
+@@ -3012,7 +3043,7 @@
      }
      let device = device_scale(ui);
      let (aw, ah) = (ui.video.width() as f64, ui.video.height() as f64);
@@ -124,7 +234,7 @@
      if want == s.zoom.get() {
          return;
      }
-@@ -3028,6 +3044,9 @@
+@@ -3028,6 +3059,9 @@
  /// chose to send at reduced resolution is not a size mismatch, and asking
  /// again would fight the server's own choice.
  fn request_resize(ui: &App) {
@@ -134,6 +244,39 @@
      let Some(s) = active(ui) else {
          return;
      };
+@@ -3390,10 +3424,30 @@
+             "Error: Connection refused (os error 111)\nReconnecting… (attempt 1)"
+         );
+         assert_eq!(
+-            reconnect_status(Some(e), MAX_RETRIES + 1),
+-            "Error: Connection refused (os error 111)\nDisconnected — click the tab to reconnect"
++            reconnect_status(Some(e), 6),
++            "Error: Connection refused (os error 111)\nReconnecting… (attempt 6)"
+         );
+         assert_eq!(reconnect_status(None, 2), "Reconnecting… (attempt 2)");
++    }
++
++    #[test]
++    fn retry_delay_increases_and_stays_bounded() {
++        assert_eq!(reconnect_delay(1), Duration::from_millis(1500));
++        assert_eq!(reconnect_delay(4), Duration::from_secs(12));
++        assert_eq!(reconnect_delay(6), Duration::from_secs(30));
++        assert_eq!(reconnect_delay(u32::MAX), Duration::from_secs(30));
++    }
++
++    #[test]
++    fn canceling_connection_invalidates_its_retries_and_drops_input() {
++        let s = Session::new(Endpoint::Tcp("127.0.0.1:9070".into()));
++        let (tx, mut rx) = unbounded_channel::<clipboard::ToWorker>();
++        *s.input_tx.borrow_mut() = Some(tx);
++        let generation = s.generation.get();
++        s.cancel_connection();
++        assert_ne!(s.generation.get(), generation);
++        assert!(rx.try_recv().is_err());
++        assert!(rx.is_closed());
+     }
+ 
+     #[test]
 --- a/crates/gliff/src/paintable.rs
 +++ b/crates/gliff/src/paintable.rs
 @@ -23,6 +23,17 @@

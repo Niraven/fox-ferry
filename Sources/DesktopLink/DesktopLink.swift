@@ -14,6 +14,7 @@ final class LinkModel: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var activity: CitadelActivity?
     @Published private(set) var activityLoading = false
+    private var recovery = InputRecovery()
 
     func refresh() async {
         guard !updating else { return }
@@ -25,14 +26,32 @@ final class LinkModel: ObservableObject {
         await update(pause: pause)
     }
 
+    func didWake() {
+        recovery.requestRestart()
+    }
+
     private func update(pause: Bool? = nil) async {
         updating = true
         if let pause {
+            recovery = InputRecovery()
             message = await Task.detached(priority: .userInitiated) {
                 pause ? InputService.pause() : InputService.resume()
             }.value
         }
-        let next = await Task.detached(priority: .utility) { InputService.status() }.value
+        let link = await Task.detached(priority: .utility) { InputService.link() }.value
+        var next = link.status
+        if inputPeerAddress != nil, recovery.shouldRestart(for: link) {
+            let result = await Task.detached(priority: .utility) {
+                let restarted = InputService.restartAfterReconnect(link)
+                if restarted {
+                    Logger(subsystem: "io.github.niraven.handofffox", category: "Input")
+                        .info("Restarted the mouse server after wake or reconnect")
+                }
+                return (restarted: restarted, status: InputService.link().status)
+            }.value
+            if !result.restarted { recovery.restartFailed() }
+            next = result.status
+        }
         if next.justConnected(after: status) { hop += 1 }
         if status != next { status = next }
         updating = false
@@ -187,6 +206,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 guard let self else { return }
                 self.clipboardSync.setTarget(self.workbenchModel.selected, connected: false)
+                self.model.didWake()
                 await self.model.refresh()
                 self.updateClipboard(inputConnected: self.model.status?.connected == true,
                                      desktopHost: self.desktop.activeHost, selected: self.workbenchModel.selected)
