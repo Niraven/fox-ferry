@@ -267,7 +267,7 @@ index 7d91bcd..034856a 100644
  	ctx->kb_map = buf;
  	buf = NULL;
 diff --git a/src/wl_input.c b/src/wl_input.c
-index 8a245a6..3055cb4 100644
+index 8a245a6..95473ac 100644
 --- a/src/wl_input.c
 +++ b/src/wl_input.c
 @@ -3,6 +3,7 @@
@@ -334,6 +334,46 @@ index 8a245a6..3055cb4 100644
  	ret = !ctx->input.key_map(&ctx->input, keymap_str);
  	ctx->input.key_press_state_len = 0;
  	load_raw_keymap(ctx);
+@@ -202,6 +223,14 @@ void wlKeyRaw(struct wlContext *ctx, int key, int state)
+ {
+ 	size_t i;
+ 
++	/* XKB keycodes map to Linux evdev keycodes via (key - 8). Keycodes <= 8
++	 * would underflow uint32_t (or emit KEY_RESERVED = 0), which wraps back
++	 * to xkb_keycode 0 / NoSymbol in compositors like Hyprland. */
++	if (key <= 8) {
++		logDbg("Ignoring invalid XKB keycode %d (<= 8)", key);
++		return;
++	}
++
+ 	/* keep track of raw keystate size */
+ 	if (key >= ctx->input.key_press_state_len) {
+ 		logDbg("Resizing key press state array from %zu to %zu", ctx->input.key_press_state_len, key + 1);
+@@ -238,11 +267,11 @@ void wlKey(struct wlContext *ctx, int key, int id, int state)
+ {
+ 	int oldkey = key;
+ 
+-	if ((id < ctx->input.id_count) && ctx->input.id_keymap_valid[id]) {
++	if ((id >= 0) && (id < ctx->input.id_count) && ctx->input.id_keymap_valid[id]) {
+ 		key = ctx->input.id_keymap[id];
+ 		logDbg("Key %d remapped to %d by id %d", oldkey, key, id);
+ 	} else {
+-		if (key >= ctx->input.key_count) {
++		if (key < 0 || key >= ctx->input.key_count) {
+ 			logWarn("Key %d outside configured keymap, dropping", key);
+ 			return;
+ 		}
+@@ -251,8 +280,8 @@ void wlKey(struct wlContext *ctx, int key, int id, int state)
+ 			logDbg("Key %d remapped to %d", oldkey, key);
+ 		}
+ 	}
+-	if (key == -1) {
+-		logDbg("Dropping key mapped to -1");
++	if (key <= 8) {
++		logDbg("Dropping unmapped or invalid key %d (mapped to %d)", oldkey, key);
+ 		return;
+ 	}
+ 	wlKeyRaw(ctx, key, state);
 diff --git a/src/wl_input_wlr.c b/src/wl_input_wlr.c
 index 2dee4b2..efc8ff7 100644
 --- a/src/wl_input_wlr.c
@@ -358,10 +398,10 @@ index 2dee4b2..efc8ff7 100644
  
 diff --git a/test/macos_keymap.c b/test/macos_keymap.c
 new file mode 100644
-index 0000000..5db0338
+index 0000000..639f35e
 --- /dev/null
 +++ b/test/macos_keymap.c
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,58 @@
 +#include <assert.h>
 +#include <stdlib.h>
 +#include <xkbcommon/xkbcommon.h>
@@ -388,6 +428,7 @@ index 0000000..5db0338
 +	int buttons[256];
 +	fill_macos_keymap(keymap, buttons, sizeof(buttons) / sizeof(buttons[0]));
 +	assert(buttons[0] == -1);
++	assert(buttons[64] == -1);
 +	assert(buttons[255] == -1);
 +	assert(xkb_state_key_get_one_sym(state, buttons[1]) == XKB_KEY_a);
 +	assert(xkb_state_key_get_one_sym(state, buttons[15]) == XKB_KEY_e);
