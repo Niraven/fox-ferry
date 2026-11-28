@@ -14,7 +14,14 @@ final class LinkModel: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var activity: CitadelActivity?
     @Published private(set) var activityLoading = false
+    @Published private(set) var diagnostic: InputDiagnostic?
+    @Published private(set) var layout: InputLayout?
+    @Published private(set) var layoutFeedback: String?
     private var recovery = InputRecovery()
+    private var checkingInput = false
+    private var readingLayout = false
+    private var savingLayout = false
+    private var nextInputCheck: TimeInterval = 0
 
     func refresh() async {
         guard !updating else { return }
@@ -28,6 +35,41 @@ final class LinkModel: ObservableObject {
 
     func didWake() {
         recovery.requestRestart()
+        nextInputCheck = 0
+    }
+
+    func loadLayout() async {
+        guard !readingLayout, !savingLayout else { return }
+        readingLayout = true
+        defer { readingLayout = false }
+        do {
+            layout = try await Task.detached(priority: .utility) { try InputService.layout() }.value
+            layoutFeedback = nil
+        } catch {
+            layout = nil
+            layoutFeedback = (error as? InputLayout.LayoutError)?.localizedDescription
+                ?? "Couldn’t read the Deskflow layout."
+        }
+    }
+
+    func setLayout(_ edge: InputEdge) async {
+        guard !updating, !readingLayout else { return }
+        updating = true
+        savingLayout = true
+        layoutFeedback = "Applying mouse layout…"
+        do {
+            layout = try await Task.detached(priority: .userInitiated) {
+                try InputService.setLayout(edge)
+            }.value
+            layoutFeedback = nil
+            recovery = InputRecovery()
+        } catch {
+            layoutFeedback = (error as? InputLayout.LayoutError)?.localizedDescription
+                ?? "Couldn’t read or save the Deskflow layout."
+        }
+        savingLayout = false
+        updating = false
+        await refresh()
     }
 
     private func update(pause: Bool? = nil) async {
@@ -53,10 +95,33 @@ final class LinkModel: ObservableObject {
             next = result.status
         }
         if next.justConnected(after: status) { hop += 1 }
-        if status != next { status = next }
+        if status != next {
+            status = next
+            diagnostic = nil
+            nextInputCheck = 0
+        }
+        updateDiagnostic(for: next)
         updating = false
     }
 
+    private func updateDiagnostic(for status: InputStatus) {
+        guard let inputPeerAddress else { return }
+        if status.connected {
+            if diagnostic != .connected { diagnostic = .connected }
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !checkingInput, now >= nextInputCheck else { return }
+        nextInputCheck = now + 15
+        checkingInput = true
+        Task {
+            let result = await Task.detached(priority: .utility) {
+                InputDiagnostics.check(address: inputPeerAddress, status: status)
+            }.value
+            checkingInput = false
+            if self.status == status { diagnostic = result }
+        }
+    }
 
     func open(_ target: Shortcut) async {
         guard let inputPeerAddress else { return }
@@ -136,6 +201,9 @@ final class LinkController: NSObject, NSApplicationDelegate {
             self.menuItem.button?.toolTip = self.model.inputPeerAddress.flatMap { _ in value?.title } ?? "Handoff Fox"
             self.updateClipboard(inputConnected: value?.connected == true, desktopHost: self.desktop.activeHost,
                                  selected: self.workbenchModel.selected)
+        }.store(in: &observations)
+        model.$diagnostic.compactMap { $0 }.sink { [weak self] value in
+            self?.menuItem.button?.toolTip = value.title
         }.store(in: &observations)
         desktop.$activeHost.sink { [weak self] address in
             guard let self else { return }
@@ -315,6 +383,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
             window.isFloatingPanel = true
             window.hidesOnDeactivate = false
             let view = NSHostingController(rootView: QuickActions(model: workbenchModel, desktop: desktop, inbox: inbox,
+                input: model,
                 close: { [weak window] in window?.orderOut(nil) },
                 workbench: { [weak self] in self?.showWorkbench() }))
             view.sizingOptions = [.preferredContentSize]
@@ -324,6 +393,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         }
         NSApp.activate()
         quickWindow?.makeKeyAndOrderFront(nil)
+        Task { await workbenchModel.prewarm() }
     }
 
     private func redraw(lift: CGFloat = 0) {
@@ -371,6 +441,7 @@ struct LinkPanel: View {
     @State private var pairingAddress = ""
     @State private var pairing = false
     @State private var enteringLink = false
+    @State private var showsInputLayout = false
     @State private var link = ""
     @FocusState private var pairFocused: Bool
     @FocusState private var linkFocused: Bool
@@ -399,6 +470,7 @@ struct LinkPanel: View {
                 firstRun
             } else {
                 OpenDesktopMenu(desktop: desktop, address: devices.selected)
+                if showsInput { inputLayoutControl }
                 if reachability.isUnreachable { recovery }
                 sendRow
                 if enteringLink { linkRow }
@@ -466,7 +538,14 @@ struct LinkPanel: View {
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                if devices.selected != nil {
+                if showsInput {
+                    Label(model.diagnostic?.title ?? model.status?.title ?? "Checking input…",
+                          systemImage: model.status?.connected == true ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(model.diagnostic?.detail ?? "Checking the mouse and keyboard connection.")
+                } else if devices.selected != nil {
                     FoxStatusLine(reachability: reachability)
                 } else {
                     Text("No Linux computer paired")
@@ -487,6 +566,28 @@ struct LinkPanel: View {
         .foxCard()
         .dropDestination(for: URL.self) { items, _ in devices.acceptFileDrop(items) } isTargeted: { value in
             targetingFile = value && devices.selected != nil && devices.running == nil
+        }
+    }
+
+    private var inputLayoutControl: some View {
+        DisclosureGroup(isExpanded: $showsInputLayout) {
+            InputLayoutPanel(layout: model.layout, busy: model.updating, feedback: model.layoutFeedback,
+                             peerName: devices.selectedName) { edge in
+                Task { await model.setLayout(edge) }
+            }
+            if model.status?.connected != true, let detail = model.diagnostic?.detail {
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } label: {
+            Label("Mouse layout", systemImage: "cursorarrow.motionlines")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.textPrimary)
+        }
+        .task(id: showsInputLayout) {
+            if showsInputLayout { await model.loadLayout() }
         }
     }
 

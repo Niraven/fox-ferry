@@ -4,6 +4,7 @@ struct QuickActions: View {
     @ObservedObject var model: WorkbenchModel
     @ObservedObject var desktop: RemoteDesktop
     @ObservedObject var inbox: HandoffInbox
+    @ObservedObject var input: LinkModel
     let close: () -> Void
     let workbench: () -> Void
 
@@ -49,6 +50,15 @@ struct QuickActions: View {
                 lastProject
                 FoxTransferFeedback(inbox: inbox, address: model.selected, device: model.selectedName,
                                     busy: model.running != nil)
+                if model.selected == input.inputPeerAddress, input.status?.connected == false,
+                   let diagnostic = input.diagnostic {
+                    Text(diagnostic.title).font(.system(size: 11)).foregroundStyle(palette.textSecondary)
+                }
+                if model.reachability(for: model.selected).isUnreachable {
+                    Button("Retry connection") { Task { await model.prewarm() } }
+                        .buttonStyle(FoxSecondaryButtonStyle(compact: true))
+                        .disabled(model.running != nil)
+                }
             } else {
                 Button("Pair a Linux computer…", action: workbench)
                     .buttonStyle(FoxPrimaryButtonStyle())
@@ -71,9 +81,6 @@ struct QuickActions: View {
         }
         .onReceive(inbox.fileDeliveries) { file in
             if inbox.latestOutgoingFile(to: model.selected)?.id == file.id { reaction += 1 }
-        }
-        .task(id: model.selected) {
-            if let target = model.selected { await model.loadSelectedIfNeeded(target) }
         }
     }
 

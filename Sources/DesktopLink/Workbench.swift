@@ -252,13 +252,9 @@ final class WorkbenchModel: ObservableObject {
         }
     }
 
-    /// Opens the authenticated session when the panel is shown, so the first
-    /// action does not pay for the handshake the user is waiting on.
+    /// Refresh reachability as the panel opens and leave the authenticated session warm.
     func prewarm() async {
-        guard let address = selected, running == nil else { return }
-        _ = try? await Task.detached(priority: .utility) {
-            try PeerClient.request(PeerRequest(action: "pair"), on: address)
-        }.value
+        await send(PeerRequest(action: "pair"), label: "Contacting Linux")
     }
 
     func clearPairingError() {
@@ -878,7 +874,7 @@ struct Workbench: View {
             if let selected = model.selected {
                 let inputReady = input.inputPeerAddress == selected && input.status?.connected == true
                 checkRow("Shared keyboard and mouse",
-                         detail: inputReady ? "Connected · Control Option Esc returns to this Mac"
+                         detail: inputReady ? "Connected · Cross the shared edge to switch computers"
                                             : "Check the Deskflow and Waynergy pairing for this device",
                          status: inputReady ? .ready : .unchecked)
                 checkRow("Automatic clipboard",
