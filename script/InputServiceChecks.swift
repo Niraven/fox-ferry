@@ -49,6 +49,33 @@ struct InputServiceChecks {
         precondition(recovery.shouldRestart(for: newTunnel, now: 116))
         recovery.restartFailed(now: 116)
         precondition(!recovery.shouldRestart(for: newTunnel, now: 1_000))
+
+        let config = """
+        section: links
+          linux:
+            left = studio
+          studio:
+            right = linux # Use the current layout
+        end
+        section: options
+          switchDelay = 100
+          keystroke(control+alt+Escape) = switchToScreen(studio)
+        end
+        """
+        let layout = try! InputLayout(text: config, mac: "studio")
+        precondition(layout.edge == .right && !layout.shortcutsReady)
+        let left = try! layout.setting(.left)
+        precondition(left.contains("left = linux # Use the current layout"))
+        precondition(left.contains("right = studio"))
+        precondition(left.contains("switchDelay = 100"))
+        precondition(left.contains("keystroke(control+alt+Return) = switchToScreen(linux)"))
+        let configured = try! InputLayout(text: left, mac: "studio")
+        precondition(configured.edge == .left && configured.shortcutsReady)
+        precondition(try! configured.setting(.left) == left)
+        let unexpectedLink = config.replacingOccurrences(of: "right = linux", with: "up = linux")
+        precondition((try? InputLayout(text: unexpectedLink, mac: "studio")) == nil)
+        let conflict = left.replacingOccurrences(of: "switchToScreen(linux)", with: "switchToScreen(studio)")
+        precondition((try? InputLayout(text: conflict, mac: "studio")) == nil)
         let healthy = CitadelActivity(scraperReady: true, hermesActive: true,
                                      herdrAgents: 0, reviews: 0, workspaceFreeGiB: 699)
         let attention = CitadelActivity(scraperReady: true, hermesActive: true,

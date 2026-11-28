@@ -4,6 +4,11 @@ All notable changes to Handoff Fox are recorded here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Added
+
+- Choose the mouse crossing edge from two device diagrams, and use shortcuts to jump to Linux or return to the Mac.
+- Show whether Tailscale, SSH, or mouse and keyboard sharing needs attention.
+
 ### Fixed
 
 - Mouse and keyboard sharing refreshes once after wake or when an interrupted input connection returns, while respecting Pause.

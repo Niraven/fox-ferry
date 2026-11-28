@@ -87,6 +87,80 @@ enum InputService {
     static let server = "local.citadel.deskflow"
     static let tunnel = "local.citadel.input-tunnel"
 
+    static func isServerLoaded() -> Bool {
+        run("/bin/launchctl", ["print", "\(domain)/\(server)"]).code == 0
+    }
+
+    static func layout() throws -> InputLayout {
+        try layoutFile().layout
+    }
+
+    static func setLayout(_ edge: InputEdge) throws -> InputLayout {
+        let file = try layoutFile()
+        let updated = try file.layout.setting(edge)
+        guard updated != file.text else { return file.layout }
+        let next = try InputLayout(text: updated, mac: file.mac)
+        let pidBefore = pid(of: server)
+        let target = "\(domain)/\(server)"
+        func write(_ content: String) throws {
+            let temporary = file.url.deletingLastPathComponent().appendingPathComponent(".fox-\(UUID())")
+            let manager = FileManager.default
+            guard manager.createFile(atPath: temporary.path, contents: Data(content.utf8),
+                                     attributes: [.posixPermissions: file.permissions]) else { throw CocoaError(.fileWriteUnknown) }
+            defer { try? manager.removeItem(at: temporary) }
+            guard rename(temporary.path, file.url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        }
+        try write(updated)
+        if let pidBefore {
+            let restart = run("/bin/launchctl", ["kickstart", "-k", target])
+            var reloaded = false
+            if restart.code == 0 {
+                for _ in 0..<8 {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    if let current = pid(of: server), current != pidBefore {
+                        reloaded = true
+                        break
+                    }
+                }
+            }
+            if !reloaded {
+                try write(file.text)
+                _ = run("/bin/launchctl", ["kickstart", "-k", target])
+                throw InputLayout.LayoutError.reloadFailed
+            }
+        }
+        return next
+    }
+
+    private static func layoutFile() throws -> (url: URL, mac: String, text: String,
+                                                 permissions: NSNumber, layout: InputLayout) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let folder = home.appendingPathComponent("Library/Deskflow", isDirectory: true).resolvingSymlinksInPath()
+        let settings = folder.appendingPathComponent("Deskflow.conf")
+        let agent = home.appendingPathComponent("Library/LaunchAgents/\(server).plist")
+        let unsupported = InputLayout.LayoutError.unsupported
+        guard let props = try PropertyListSerialization.propertyList(from: Data(contentsOf: agent), format: nil)
+                as? [String: Any],
+              let args = props["ProgramArguments"] as? [String], let i = args.firstIndex(of: "--settings"),
+              args.indices.contains(i + 1),
+              URL(fileURLWithPath: args[i + 1]).resolvingSymlinksInPath().path == settings.path else { throw unsupported }
+        let values = try String(contentsOf: settings, encoding: .utf8).components(separatedBy: .newlines)
+        func value(_ name: String) -> String? {
+            values.first(where: { $0.hasPrefix(name + "=") }).map { String($0.dropFirst(name.count + 1)) }
+        }
+        guard value("externalConfig") == "true", let path = value("externalConfigFile"), path.hasPrefix("/"),
+              let mac = value("computerName") else { throw unsupported }
+        let url = URL(fileURLWithPath: path)
+        guard url.resolvingSymlinksInPath().path == url.standardizedFileURL.path,
+              url.deletingLastPathComponent().standardizedFileURL.path == folder.path else { throw unsupported }
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber, size.intValue < 65_536,
+              let permissions = attributes[.posixPermissions] as? NSNumber else { throw unsupported }
+        let text = try String(contentsOf: url, encoding: .utf8)
+        return (url, mac, text, permissions, try InputLayout(text: text, mac: mac))
+    }
+
     static func runningPID(in description: String) -> String? {
         var state: String?
         var pid: String?
