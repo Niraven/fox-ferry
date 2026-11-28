@@ -4,7 +4,7 @@
 
 - An Apple Silicon Mac, Xcode Command Line Tools, and Homebrew. The current app targets macOS 14 or later. The preview was built and run on one Apple Silicon Mac.
 - A Linux account accessible with an OpenSSH key and Python 3.9 or later. A saved SSH alias can specify a port, identity, or jump host.
-- For **Open Desktop**, a running Hyprland session and the Gliff server installed on Linux. Omarchy is the tested desktop. [Gliff Linux setup](https://github.com/omacom/gliff)
+- **Open Desktop** includes its Mac viewer. On Linux, set up desktop sharing by installing the upstream Gliff server and signing in to Hyprland. Omarchy is the tested desktop. [Linux desktop sharing setup](https://github.com/omacom/gliff)
 - For the optional Linux tray, GTK 4.12 or later and PyGObject. A StatusNotifier tray host displays the icon. The launcher also opens the card directly. [GTK version reference](https://docs.gtk.org/gtk4/method.CssProvider.load_from_string.html)
 
 ## Build the Mac app from `main`
@@ -16,7 +16,7 @@ cd handoff-fox
 ./script/build_and_run.sh --install
 ```
 
-Have `rustup` and `cargo` on your PATH. The upstream viewer source pins its Rust toolchain. The build verifies a pinned source checksum, compiles the viewer, and installs a Mac app with the viewer inside. The fox uses the existing macOS SSH configuration and registers a user login item.
+Have `rustup` and `cargo` on your PATH. The upstream viewer source pins its Rust toolchain. The build verifies the pinned source checksum and packages the viewer with Handoff Fox. The fox uses the existing macOS SSH configuration and registers a user login item.
 
 The preview is for local builds. `./script/build_and_run.sh --package` creates an ad-hoc signed test ZIP for local verification. Developer ID signing and notarization are needed for the planned public Mac installer. [Apple’s signing guidance](https://developer.apple.com/developer-id/)
 
@@ -30,8 +30,13 @@ The preview is for local builds. `./script/build_and_run.sh --package` creates a
 
 If you already installed the receiver with an earlier preview, run `./script/install_peer.sh` on Linux from the same checkout to update it. If you use the Linux tray, update it with `./script/install_omarchy.sh` and reopen it.
 
-## Files, clipboard, and projects
+An open desktop retries after a lost connection. Close the window to end the session and its retries.
 
+## Mouse and keyboard sharing
+
+If you already paired mouse and keyboard sharing, Handoff Fox refreshes it when the input connection returns after wake or an interruption. A paused input service stays paused. If you turned Tailscale off, reconnect it from the Tailscale menu to make that route available again.
+
+## Files, clipboard, and projects
 - **Control + Option + J** opens the Mac quick panel for the last desktop, file, link, screenshot, or saved project. On Omarchy, `./script/install_hypr_hotkey.sh` adds **Ctrl + Alt + J** for the Linux quick panel.
 - Drop one local file onto the fox in Mac Quick Actions to send it to the named Linux device. On Omarchy, drop it onto the fox on the tray card to queue it for the Mac.
 - To glance at Linux jobs, open **Fox options** in the Mac menu and enable **Show Linux jobs**. Choose a job to see its logs or artifact. The glance view refreshes while the menu is open.

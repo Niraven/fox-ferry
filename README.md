@@ -2,7 +2,7 @@
 
 **Your Linux desktop, one click from your Mac.**
 
-Keep your Linux workspace running while you work on your Mac. Click the fox in the menu bar to open the desktop, send a file or link, or jump back into a saved project.
+Keep your Linux workspace running while you work on your Mac. Click the fox in the menu bar to open your Linux desktop in Handoff Fox, send a file or link, or jump back into a saved project.
 
 [Build from source](docs/SETUP.md) · [Preview releases](https://github.com/Niraven/handoff-fox/releases) · [Tell us what works on your setup](https://github.com/Niraven/handoff-fox/issues/new?template=preview-feedback.md)
 
@@ -24,7 +24,7 @@ The fox reacts to reconnects and can show the state of an approved Linux job. Dr
 
 ## Try the source preview
 
-Start with an **Apple Silicon Mac** and a **Linux machine you can reach with an SSH key**. For desktop control, use a running Hyprland session with Gliff installed. The desktop flow has been exercised on Omarchy. The receiver has also been exercised on a separate Debian SSH setup.
+Start with an **Apple Silicon Mac** and a **Linux machine you can reach with an SSH key**. **Open Desktop** includes the Mac viewer. Set up desktop sharing on Linux in a running Hyprland session. The desktop flow has been exercised on Omarchy. The receiver has also been exercised on a separate Debian SSH setup. [Linux desktop sharing setup](docs/SETUP.md#what-you-need)
 
 1. [Build and launch Handoff Fox](docs/SETUP.md).
 2. Click the fox, pair your Linux SSH address, and select **Open Desktop**.

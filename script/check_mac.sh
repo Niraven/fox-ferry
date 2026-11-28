@@ -16,3 +16,6 @@ swiftc -parse-as-library "$source/PreferenceMigration.swift" \
     script/PreferenceMigrationChecks.swift -o "$check_dir/preferences"
 "$check_dir/preferences"
 "$check_dir/transfer"
+swiftc -parse-as-library "$source"/{InputService,PeerClient,Handoff,LinuxJobs}.swift \
+    script/InputServiceChecks.swift -o "$check_dir/input"
+"$check_dir/input"

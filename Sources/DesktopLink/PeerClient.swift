@@ -306,10 +306,10 @@ struct ConnectionCheck: Sendable {
     init(receiver: PeerReply) {
         let display: Step
         switch receiver.desktopAvailability {
-        case .ready: display = Step(name: "Desktop session", state: .ready, detail: "Hyprland and Gliff ready")
-        case .needsGliff: display = Step(name: "Desktop session", state: .actionNeeded, detail: "Install Gliff on Linux")
-        case .needsHyprland: display = Step(name: "Desktop session", state: .actionNeeded, detail: "Sign in to Hyprland on Linux")
-        case nil: display = Step(name: "Desktop session", state: .unchecked, detail: "Update the Linux receiver to check")
+        case .ready: display = Step(name: "Open Desktop", state: .ready, detail: "Linux desktop sharing is ready")
+        case .needsGliff: display = Step(name: "Open Desktop", state: .actionNeeded, detail: "Set up Linux desktop sharing")
+        case .needsHyprland: display = Step(name: "Open Desktop", state: .actionNeeded, detail: "Sign in to Hyprland on Linux")
+        case nil: display = Step(name: "Open Desktop", state: .unchecked, detail: "Update the Linux receiver to check")
         }
         let clipboard: Step
         switch receiver.clipboardAvailable {
@@ -333,7 +333,7 @@ struct ConnectionCheck: Sendable {
             if index < phase { return step }
             if index == phase { return Step(name: step.name, state: .actionNeeded, detail: failure.reason) }
             return Step(name: step.name, state: .unchecked, detail: "Complete the earlier checks first")
-        } + [Step(name: "Desktop session", state: .unchecked, detail: "Check the receiver first"),
+        } + [Step(name: "Open Desktop", state: .unchecked, detail: "Check the receiver first"),
              Step(name: "Clipboard tools", state: .unchecked, detail: "Check the receiver first")]
         offersHostVerification = failure.kind == .untrustedHost
     }

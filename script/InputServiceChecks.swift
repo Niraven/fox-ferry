@@ -13,6 +13,42 @@ struct InputServiceChecks {
                 precondition(next.justConnected(after: previous) == (previous == offline && next == online))
             }
         }
+        let beforeSleep = InputLink(serverPID: "10", tunnelPID: "20", connected: true)
+        let networkDown = InputLink(serverPID: "10", tunnelPID: nil, connected: false)
+        let routeBack = InputLink(serverPID: "10", tunnelPID: "21", connected: true)
+        let restarting = InputLink(serverPID: "11", tunnelPID: "21", connected: false)
+        let recovered = InputLink(serverPID: "11", tunnelPID: "21", connected: true)
+        var recovery = InputRecovery()
+        precondition(!recovery.shouldRestart(for: beforeSleep))
+        recovery.requestRestart()
+        precondition(!recovery.shouldRestart(for: networkDown))
+        precondition(recovery.shouldRestart(for: routeBack))
+        precondition(!recovery.shouldRestart(for: restarting))
+        precondition(!recovery.shouldRestart(for: recovered))
+        let newTunnel = InputLink(serverPID: "11", tunnelPID: "22", connected: true)
+        precondition(recovery.shouldRestart(for: newTunnel))
+        precondition(!recovery.shouldRestart(for: newTunnel))
+        recovery.requestRestart()
+        let paused = InputLink(serverPID: nil, tunnelPID: "22", connected: false)
+        precondition(!recovery.shouldRestart(for: paused))
+        recovery = InputRecovery()
+        precondition(!recovery.shouldRestart(for: newTunnel))
+
+        // macOS can keep the same SSH process while the Linux input socket reconnects.
+        let socketLost = InputLink(serverPID: "11", tunnelPID: "22", connected: false)
+        precondition(!recovery.shouldRestart(for: socketLost))
+        precondition(recovery.shouldRestart(for: newTunnel))
+        precondition(!recovery.shouldRestart(for: newTunnel))
+
+        recovery.requestRestart()
+        precondition(recovery.shouldRestart(for: newTunnel, now: 100))
+        recovery.restartFailed(now: 100)
+        precondition(!recovery.shouldRestart(for: newTunnel, now: 107))
+        precondition(recovery.shouldRestart(for: newTunnel, now: 108))
+        recovery.restartFailed(now: 108)
+        precondition(recovery.shouldRestart(for: newTunnel, now: 116))
+        recovery.restartFailed(now: 116)
+        precondition(!recovery.shouldRestart(for: newTunnel, now: 1_000))
         let healthy = CitadelActivity(scraperReady: true, hermesActive: true,
                                      herdrAgents: 0, reviews: 0, workspaceFreeGiB: 699)
         let attention = CitadelActivity(scraperReady: true, hermesActive: true,

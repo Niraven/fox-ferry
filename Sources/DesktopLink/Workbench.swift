@@ -916,12 +916,12 @@ struct Workbench: View {
     @ViewBuilder private var desktopSetup: some View {
         switch model.desktopAvailability {
         case .ready:
-            Label("Desktop ready", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
+            Label("Open Desktop is ready", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
         case .needsGliff:
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Label("Desktop sharing needs Gliff on Linux.", systemImage: "display")
-                    Link("Gliff setup", destination: URL(string: "https://github.com/omacom/gliff")!)
+                    Label("Set up Linux desktop sharing", systemImage: "display")
+                    Link("Linux setup", destination: URL(string: "https://github.com/omacom/gliff")!)
                 }
                 if let hint = model.gliffHint {
                     if let command = hint.command {
@@ -936,7 +936,7 @@ struct Workbench: View {
                             .controlSize(.small)
                         }
                     } else if hint.packageManager != nil {
-                        Text("No package for this distribution. Build it from the Gliff source.")
+                        Text("Follow the Linux setup guide to build the desktop server from source.")
                             .foregroundStyle(.secondary)
                     }
                 }
