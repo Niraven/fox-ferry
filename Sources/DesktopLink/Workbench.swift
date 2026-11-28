@@ -874,7 +874,7 @@ struct Workbench: View {
             if let selected = model.selected {
                 let inputReady = input.inputPeerAddress == selected && input.status?.connected == true
                 checkRow("Shared keyboard and mouse",
-                         detail: inputReady ? "Connected · Control Option Esc returns to this Mac"
+                         detail: inputReady ? "Connected · Cross the shared edge to switch computers"
                                             : "Check the Deskflow and Waynergy pairing for this device",
                          status: inputReady ? .ready : .unchecked)
                 checkRow("Automatic clipboard",

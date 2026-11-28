@@ -7,18 +7,9 @@ enum InputEdge: String, CaseIterable, Sendable {
 }
 
 struct InputLayout: Sendable {
-    static let jumpKeys = "control+alt+Return"
-    static let returnKeys = "control+alt+Escape"
-    static let jumpLabel = "⌃⌥↩"
-    static let returnLabel = "⌃⌥Esc"
-
     let edge: InputEdge
-    let shortcutsReady: Bool
-    private let mac: String
-    private let linux: String
     private let macLink: Int
     private let linuxLink: Int
-    private let options: Range<Int>
     private let lines: [String]
     private let newline: String
 
@@ -27,7 +18,6 @@ struct InputLayout: Sendable {
         let lines = text.components(separatedBy: newline)
         let content = lines.map(Self.directive)
         let links = try Self.section("links", in: content)
-        let options = try Self.section("options", in: content)
         let entries = links.filter { !content[$0].isEmpty }
         guard entries.count == 4,
               content[entries[0]].hasSuffix(":"), content[entries[2]].hasSuffix(":") else {
@@ -44,35 +34,21 @@ struct InputLayout: Sendable {
         guard let out = Self.assignment(content[macLink]), let back = Self.assignment(content[linuxLink]),
               let edge = InputEdge(rawValue: out.key), back.key == edge.opposite.rawValue,
               out.value == linux, back.value == mac else { throw LayoutError.unsupported }
-        let hasJump = try Self.hasShortcut(Self.jumpKeys, to: linux, in: options.map { content[$0] })
-        let hasReturn = try Self.hasShortcut(Self.returnKeys, to: mac, in: options.map { content[$0] })
         self.edge = edge
-        self.shortcutsReady = hasJump && hasReturn
-        self.mac = mac
-        self.linux = linux
         self.macLink = macLink
         self.linuxLink = linuxLink
-        self.options = options
         self.lines = lines
         self.newline = newline
     }
 
-    func setting(_ edge: InputEdge) throws -> String {
+    func setting(_ edge: InputEdge) -> String {
+        guard self.edge != edge else { return lines.joined(separator: newline) }
         var next = lines
-        if self.edge != edge {
-            for (index, direction) in [(macLink, edge), (linuxLink, edge.opposite)] {
-                if let range = next[index].range(of: #"\b(left|right)(?=\s*=)"#, options: .regularExpression) {
-                    next[index].replaceSubrange(range, with: direction.rawValue)
-                }
+        for (index, direction) in [(macLink, edge), (linuxLink, edge.opposite)] {
+            if let range = next[index].range(of: #"\b(left|right)(?=\s*=)"#, options: .regularExpression) {
+                next[index].replaceSubrange(range, with: direction.rawValue)
             }
         }
-        let existing = options.map { Self.directive(lines[$0]) }
-        var additions: [String] = []
-        for (keys, target) in [(Self.jumpKeys, linux), (Self.returnKeys, mac)]
-            where try !Self.hasShortcut(keys, to: target, in: existing) {
-            additions.append("  keystroke(\(keys)) = switchToScreen(\(target))")
-        }
-        next.insert(contentsOf: additions, at: options.upperBound)
         return next.joined(separator: newline)
     }
 
@@ -94,30 +70,12 @@ struct InputLayout: Sendable {
         return (parts[0], parts[1])
     }
 
-    private static func hasShortcut(_ keys: String, to target: String, in options: [String]) throws -> Bool {
-        func normalized(_ keys: String) -> [String] {
-            keys.lowercased().split(separator: "+").map {
-                let key = $0.trimmingCharacters(in: .whitespaces)
-                return key == "ctrl" ? "control" : key
-            }.sorted()
-        }
-        let matches = options.compactMap(assignment).filter { item in
-            item.key.hasPrefix("keystroke(") && item.key.hasSuffix(")")
-                && normalized(String(item.key.dropFirst("keystroke(".count).dropLast())) == normalized(keys)
-        }
-        guard matches.count <= 1, matches.allSatisfy({ $0.value == "switchToScreen(\(target))" }) else {
-            throw LayoutError.shortcutConflict
-        }
-        return !matches.isEmpty
-    }
-
     enum LayoutError: LocalizedError {
-        case unsupported, shortcutConflict, reloadFailed
+        case unsupported, reloadFailed
 
         var errorDescription: String? {
             switch self {
             case .unsupported: "Layout controls need a Deskflow setup with one Mac and one Linux computer."
-            case .shortcutConflict: "Deskflow already uses one of these shortcuts. Resolve the shortcut in Deskflow first."
             case .reloadFailed: "Deskflow couldn’t reload the arrangement. The previous configuration was restored."
             }
         }

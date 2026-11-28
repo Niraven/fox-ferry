@@ -17,17 +17,9 @@ struct InputLayoutPanel: View {
                     choice(.left, current: layout.edge)
                     choice(.right, current: layout.edge)
                 }
-                Text("Cross the \(layout.edge.rawValue) edge of your Mac desktop to reach \(peerName).")
+                Text("Cross the \(layout.edge.rawValue) edge of your Mac desktop to reach \(peerName). Cross back at the opposite edge.")
                     .font(.system(size: 11))
                     .fixedSize(horizontal: false, vertical: true)
-                if layout.shortcutsReady {
-                    LabeledContent("Jump to \(peerName)", value: InputLayout.jumpLabel)
-                    LabeledContent("Return to Mac", value: InputLayout.returnLabel)
-                } else {
-                    Button("Enable shortcuts") { choose(layout.edge) }
-                        .buttonStyle(FoxSecondaryButtonStyle(compact: true))
-                        .disabled(busy)
-                }
             } else if feedback == nil {
                 Text("Reading the saved arrangement…")
             }

@@ -63,19 +63,21 @@ struct InputServiceChecks {
         end
         """
         let layout = try! InputLayout(text: config, mac: "studio")
-        precondition(layout.edge == .right && !layout.shortcutsReady)
-        let left = try! layout.setting(.left)
+        precondition(layout.edge == .right)
+        let left = layout.setting(.left)
         precondition(left.contains("left = linux # Use the current layout"))
         precondition(left.contains("right = studio"))
         precondition(left.contains("switchDelay = 100"))
-        precondition(left.contains("keystroke(control+alt+Return) = switchToScreen(linux)"))
+        precondition(left.contains("keystroke(control+alt+Escape) = switchToScreen(studio)"))
+        precondition(left.components(separatedBy: "keystroke(").count == 2)
         let configured = try! InputLayout(text: left, mac: "studio")
-        precondition(configured.edge == .left && configured.shortcutsReady)
-        precondition(try! configured.setting(.left) == left)
+        precondition(configured.edge == .left)
+        precondition(configured.setting(.left) == left)
+        precondition(configured.setting(.right) == config)
+        let linksOnly = config.components(separatedBy: "section: options")[0]
+        precondition((try? InputLayout(text: linksOnly, mac: "studio"))?.edge == .right)
         let unexpectedLink = config.replacingOccurrences(of: "right = linux", with: "up = linux")
         precondition((try? InputLayout(text: unexpectedLink, mac: "studio")) == nil)
-        let conflict = left.replacingOccurrences(of: "switchToScreen(linux)", with: "switchToScreen(studio)")
-        precondition((try? InputLayout(text: conflict, mac: "studio")) == nil)
         let healthy = CitadelActivity(scraperReady: true, hermesActive: true,
                                      herdrAgents: 0, reviews: 0, workspaceFreeGiB: 699)
         let attention = CitadelActivity(scraperReady: true, hermesActive: true,

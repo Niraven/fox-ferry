@@ -50,14 +50,9 @@ struct QuickActions: View {
                 lastProject
                 FoxTransferFeedback(inbox: inbox, address: model.selected, device: model.selectedName,
                                     busy: model.running != nil)
-                if model.selected == input.inputPeerAddress {
-                    if input.status?.connected == true, input.layout?.shortcutsReady == true {
-                        LabeledContent("Jump mouse to \(model.selectedName)", value: InputLayout.jumpLabel)
-                            .font(.system(size: 11))
-                            .foregroundStyle(palette.textSecondary)
-                    } else if input.status?.connected == false, let diagnostic = input.diagnostic {
-                        Text(diagnostic.title).font(.system(size: 11)).foregroundStyle(palette.textSecondary)
-                    }
+                if model.selected == input.inputPeerAddress, input.status?.connected == false,
+                   let diagnostic = input.diagnostic {
+                    Text(diagnostic.title).font(.system(size: 11)).foregroundStyle(palette.textSecondary)
                 }
                 if model.reachability(for: model.selected).isUnreachable {
                     Button("Retry connection") { Task { await model.prewarm() } }
@@ -86,9 +81,6 @@ struct QuickActions: View {
         }
         .onReceive(inbox.fileDeliveries) { file in
             if inbox.latestOutgoingFile(to: model.selected)?.id == file.id { reaction += 1 }
-        }
-        .task {
-            if model.selected == input.inputPeerAddress { await input.loadLayout() }
         }
     }
 

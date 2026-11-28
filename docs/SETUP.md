@@ -38,9 +38,7 @@ If you already paired mouse and keyboard sharing, Handoff Fox refreshes it when 
 
 Open **Mouse layout** in the Fox. Choose the diagram that matches where your Linux computer sits. The right edge means the far-right edge of your Mac’s combined desktop when you use an external display. The arrangement applies to a two-computer Deskflow setup with reciprocal edge links. Applying it reloads the running input service briefly.
 
-- **Control + Option + Return** jumps to Linux from either arrangement.
-- **Control + Option + Esc** brings the pointer back to the Mac.
-- The Fox status names the layer that needs attention, such as Tailscale, SSH, or mouse and keyboard sharing. Open **Mouse layout** to see what to check next.
+Cross the selected edge of the Mac desktop to move to Linux. Cross the opposite edge of the Linux desktop to return. The Fox status names the layer that needs attention, such as Tailscale, SSH, or mouse and keyboard sharing. Open **Mouse layout** to see what to check next.
 
 ## Files, clipboard, and projects
 - **Control + Option + J** opens the Mac quick panel for the last desktop, file, link, screenshot, or saved project. On Omarchy, `./script/install_hypr_hotkey.sh` adds **Ctrl + Alt + J** for the Linux quick panel.

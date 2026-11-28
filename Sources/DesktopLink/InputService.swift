@@ -97,7 +97,7 @@ enum InputService {
 
     static func setLayout(_ edge: InputEdge) throws -> InputLayout {
         let file = try layoutFile()
-        let updated = try file.layout.setting(edge)
+        let updated = file.layout.setting(edge)
         guard updated != file.text else { return file.layout }
         let next = try InputLayout(text: updated, mac: file.mac)
         let pidBefore = pid(of: server)

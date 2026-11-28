@@ -6,7 +6,7 @@ All notable changes to Handoff Fox are recorded here. The format follows [Keep a
 
 ### Added
 
-- Choose the mouse crossing edge from two device diagrams, and use shortcuts to jump to Linux or return to the Mac.
+- Choose the mouse crossing edge from two device diagrams. The other edge brings the pointer back.
 - Show whether Tailscale, SSH, or mouse and keyboard sharing needs attention.
 
 ### Fixed
