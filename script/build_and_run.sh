@@ -116,8 +116,6 @@ if [[ "$mode" == --install ]]; then
         if [[ -d "$install_stage/previous.app" ]]; then mv "$install_stage/previous.app" "$installed"; fi
         exit 1
     fi
-    if [[ -d "$legacy_app" ]]; then mv "$legacy_app" "$install_stage/legacy.app"; fi
-    bash "$root/script/install_mac_gliff.sh" --remove-legacy
     legacy="$HOME/Library/LaunchAgents/local.desktoplink.control.plist"
     if [[ -f "$legacy" ]]; then
         /bin/launchctl bootout "$domain/local.desktoplink.control" >/dev/null 2>&1 || true
@@ -135,6 +133,10 @@ if [[ "$mode" == --install ]]; then
         /bin/launchctl bootout "$domain/$identifier"
     fi
     /bin/launchctl bootstrap "$domain" "$agent"
+    # Remove the legacy bundles only once the login item names the new one,
+    # so a failure above never leaves it pointing at a deleted app.
+    if [[ -d "$legacy_app" ]]; then rm -rf "$legacy_app"; fi
+    bash "$root/script/install_mac_gliff.sh" --remove-legacy || true
     exit 0
 fi
 /usr/bin/open -n "$bundle"
