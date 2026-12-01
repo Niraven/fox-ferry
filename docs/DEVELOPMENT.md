@@ -61,17 +61,19 @@ uv run --with 'mcp>=2,<3' python /absolute/path/to/script/handoff-fox-jobs.py us
 
 ## Manual hardware checks
 
-Five programs under `script/` need a live Linux host and a real pasteboard, so CI does not build or run them. They are what produced the evidence lines in `docs/SUPPORT.md`, and they are the fastest way to re-record a cell after changing the transport, the transfer path, or pairing. Each takes a verified SSH alias and, where it needs one, an SSH config file.
+Five programs under `script/` need a live Linux host and a real pasteboard, so CI does not build or run them. They are what produced the evidence lines in `docs/SUPPORT.md`, and they are the fastest way to re-record a cell after changing the transport, the transfer path, or pairing.
 
-| Program | What it exercises |
-| --- | --- |
-| `PeerChecks.swift` | Address validation, a request round trip, and a receiver that speaks the wrong protocol |
-| `PairingChecks.swift` | An unknown host key, then a first pairing that installs the receiver |
-| `HandoffChecks.swift` | Send a file, read the receipt, and fetch it back with the same ticket |
-| `ClipboardChecks.swift` | Both clipboard directions through a unique pasteboard |
-| `AutomaticClipboardChecks.swift` | The watcher stream: a Linux copy arrives on the Mac and is not echoed back |
+Run them against a throwaway Linux account in a disposable graphical session. `PairingChecks` installs the receiver, `PeerChecks` saves a project and runs a build, and the clipboard checks replace the session clipboard: `ClipboardChecks push` leaves its Mac fixture there, and `AutomaticClipboardChecks` sets `Existing Linux selection` and then its own text. Neither check restores what was on the clipboard before it ran.
 
-Compile them the way `script/check_mac.sh` compiles its checks, replacing the checks file, and run the result with the arguments in each file's first `precondition`.
+| Program | Arguments | What it exercises |
+| --- | --- | --- |
+| `PeerChecks.swift` | `ALIAS [SSH_CONFIG]` | Address validation always. With a config, a fresh login that pairs, saves a project, and gets the same project back on reconnect. Without one, listing the saved projects, `open`, `scrape`, and a build with a verified artifact; the host must already have a buildable `Waynergy Mac keymap` project and an `Open Design` project. |
+| `PairingChecks.swift` | `ALIAS SSH_CONFIG RECEIVER_PATH unknown-host\|first-pair` | An unknown host key, then a first pairing that installs the receiver. The alias must not have a receiver installed yet. |
+| `HandoffChecks.swift` | `send\|receive\|link ALIAS SSH_CONFIG PATH` | `send`: one file into the workspace inbox with a matching checksum, needing an `Open Design` project with `home` and `workspace` volumes. `receive`: takes the 4 MiB `handoff-reconnect-sample.bin` left queued by the interrupted-acknowledgment step, downloads it twice into `PATH`, and asserts a single copy of the expected size. `link`: checks the URL filter and has the host open an HTTPS link. |
+| `ClipboardChecks.swift` | `push\|pull ALIAS SSH_CONFIG` | `push` refuses a concealed item, then sends UTF-8 text. `pull` expects the Linux clipboard to already hold `Linux → Mac λ` with a trailing newline. Both use a private pasteboard on the Mac. |
+| `AutomaticClipboardChecks.swift` | `ALIAS SSH_CONFIG` | The watcher stream from both sides: each direction arrives without echo, a concealed Mac item stays local, and pause and resume keep the starting selections before sharing the next copy. |
+
+Compile them the way `script/check_mac.sh` compiles its checks, replacing the checks file.
 
 ## What CI runs
 

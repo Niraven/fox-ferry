@@ -168,6 +168,7 @@ class DurableJobTests(unittest.TestCase):
         self.start(identifier)
         stale = self.wait_terminal(identifier)["job"]
         self.assertTrue(stale.get("artifactStale"), stale)
+        self.assertEqual(stale.get("artifactError"), "This run left the configured artifact untouched.", stale)
         self.assertNotIn("artifactSha256", stale, "a stale artifact was still collected")
         artifact = self.invoke("job-artifact", job=identifier)
         self.assertFalse(artifact["ok"], artifact)
