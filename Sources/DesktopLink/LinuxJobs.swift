@@ -40,4 +40,25 @@ struct LinuxJob: Decodable, Identifiable, Equatable, Sendable {
     let artifactName: String?
     let artifactError: String?
     let error: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, project, preset, title, state, updatedAt, exitCode, elapsedMs, artifactName, artifactError, error
+        case artifactNote
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        project = try container.decode(String.self, forKey: .project)
+        preset = try container.decode(String.self, forKey: .preset)
+        title = try container.decode(String.self, forKey: .title)
+        state = try container.decode(LinuxJobState.self, forKey: .state)
+        updatedAt = try container.decode(TimeInterval.self, forKey: .updatedAt)
+        exitCode = try container.decodeIfPresent(Int.self, forKey: .exitCode)
+        elapsedMs = try container.decodeIfPresent(Int.self, forKey: .elapsedMs)
+        artifactName = try container.decodeIfPresent(String.self, forKey: .artifactName)
+        artifactError = try container.decodeIfPresent(String.self, forKey: .artifactError)
+            ?? container.decodeIfPresent(String.self, forKey: .artifactNote)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+    }
 }

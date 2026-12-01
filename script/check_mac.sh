@@ -7,6 +7,9 @@ trap 'rm -r -- "$check_dir"' EXIT
 source=Sources/DesktopLink
 
 swift build
+swiftc -parse-as-library "$source/LinuxJobs.swift" \
+    script/LinuxJobChecks.swift -o "$check_dir/jobs"
+"$check_dir/jobs"
 swiftc -parse-as-library "$source"/{FoxDesign,PeerClient,LinuxJobs,Handoff,RemoteDesktop}.swift \
     script/ConnectionChecks.swift -o "$check_dir/connection"
 "$check_dir/connection"
