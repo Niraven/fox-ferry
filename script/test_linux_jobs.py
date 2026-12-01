@@ -182,6 +182,26 @@ class DurableJobTests(unittest.TestCase):
         self.assertIsNone(status.get("artifactError"), status)
         self.assertEqual(status["artifactName"], "out.txt")
 
+    def test_a_record_from_before_the_artifact_error_rename_keeps_its_explanation(self):
+        identifier = uuid.uuid4().hex
+        directory = self.jobs / identifier
+        directory.mkdir(parents=True)
+        message = "This run left the configured artifact untouched."
+        (directory / "job.json").write_text(json.dumps({
+            "id": identifier, "project": "project", "preset": "test", "state": "succeeded",
+            "createdAt": time.time(), "updatedAt": time.time(),
+            "artifactStale": True, "artifactNote": message,
+        }))
+
+        status = self.request("job-status", job=identifier)["job"]
+        self.assertEqual(status.get("artifactError"), message, status)
+        self.assertNotIn("artifactNote", status, status)
+        listed = self.request("job-list")["jobs"]
+        self.assertEqual(listed[0].get("artifactError"), message, listed[0])
+        result = self.invoke("job-artifact", job=identifier)
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["error"], message, result)
+
     def wait_for(self, identifier, predicate):
         stop = time.monotonic() + 7
         while time.monotonic() < stop:

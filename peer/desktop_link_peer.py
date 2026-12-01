@@ -951,9 +951,12 @@ def write_job(directory, job, **changes):
 
 def read_job(directory):
     try:
-        return json.loads((directory / "job.json").read_text())
+        job = json.loads((directory / "job.json").read_text())
     except FileNotFoundError as error:
         raise RequestError("This job was not found on Linux.") from error
+    if "artifactError" not in job and "artifactNote" in job:
+        job["artifactError"] = job.pop("artifactNote")
+    return job
 
 
 def process_started_at(pid):
