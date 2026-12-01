@@ -95,20 +95,24 @@ if ! mv "$bundle" "$published"; then
 fi
 bundle="$published"
 if [[ "$mode" == --install ]]; then
-    installed="$HOME/Applications/Desktop Link.app"
+    installed="$HOME/Applications/Handoff Fox.app"
     agent="$HOME/Library/LaunchAgents/$identifier.plist"
     domain="gui/$(id -u)"
     mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents"
     install_stage="$(mktemp -d "$HOME/Applications/.handoff-fox-install.XXXXXX")"
     trap 'rm -rf "$stage" "$install_stage"' EXIT
-    /usr/bin/ditto --norsrc --noextattr "$bundle" "$install_stage/Desktop Link.app"
-    /usr/bin/codesign --verify --deep --strict "$install_stage/Desktop Link.app"
+    /usr/bin/ditto --norsrc --noextattr "$bundle" "$install_stage/Handoff Fox.app"
+    /usr/bin/codesign --verify --deep --strict "$install_stage/Handoff Fox.app"
+    # Earlier versions installed as Desktop Link.app, with the viewer as a
+    # separate Handoff Fox Gliff.app. Both are replaced by this one bundle.
+    legacy_app="$HOME/Applications/Desktop Link.app"
     for pid in $(pgrep -x DesktopLink || true); do
         command="$(ps -p "$pid" -o command= || true)"
-        if [[ "$command" == "$installed/Contents/MacOS/DesktopLink"* ]]; then kill -TERM "$pid"; fi
+        if [[ "$command" == "$installed/Contents/MacOS/DesktopLink"* ||
+              "$command" == "$legacy_app/Contents/MacOS/DesktopLink"* ]]; then kill -TERM "$pid"; fi
     done
     if [[ -d "$installed" ]]; then mv "$installed" "$install_stage/previous.app"; fi
-    if ! mv "$install_stage/Desktop Link.app" "$installed"; then
+    if ! mv "$install_stage/Handoff Fox.app" "$installed"; then
         if [[ -d "$install_stage/previous.app" ]]; then mv "$install_stage/previous.app" "$installed"; fi
         exit 1
     fi
@@ -129,6 +133,10 @@ if [[ "$mode" == --install ]]; then
         /bin/launchctl bootout "$domain/$identifier"
     fi
     /bin/launchctl bootstrap "$domain" "$agent"
+    # Remove the legacy bundles only once the login item names the new one,
+    # so a failure above never leaves it pointing at a deleted app.
+    if [[ -d "$legacy_app" ]]; then rm -rf "$legacy_app"; fi
+    bash "$root/script/install_mac_gliff.sh" --remove-legacy || true
     exit 0
 fi
 /usr/bin/open -n "$bundle"

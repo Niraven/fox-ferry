@@ -4,6 +4,11 @@ All notable changes to Handoff Fox are recorded here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Changed
+
+- **Open Desktop wakes the Mac only when the picture changes.** The bundled viewer used to poll for new frames every 8 ms, about 125 main-loop wake-ups a second even on a still desktop. It now wakes once per decoded frame. On an M5 MacBook against an idle Omarchy desktop, idle wake-ups dropped from about 670–820 to about 125 per sample, and viewer CPU fell from 5.3% to 4.8% at similar stream traffic.
+- **One app.** `build_and_run.sh --install` installs `~/Applications/Handoff Fox.app`, replacing the older `Desktop Link.app` and the standalone `Handoff Fox Gliff.app` viewer. The viewer only ships inside Handoff Fox; `install_mac_gliff.sh` now just checks upstream releases and removes the old standalone copy.
+
 ### Added
 
 - Choose the mouse crossing edge from two device diagrams. The other edge brings the pointer back.
