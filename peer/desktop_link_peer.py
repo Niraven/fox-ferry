@@ -951,9 +951,12 @@ def write_job(directory, job, **changes):
 
 def read_job(directory):
     try:
-        return json.loads((directory / "job.json").read_text())
+        job = json.loads((directory / "job.json").read_text())
     except FileNotFoundError as error:
         raise RequestError("This job was not found on Linux.") from error
+    if "artifactError" not in job and "artifactNote" in job:
+        job["artifactError"] = job.pop("artifactNote")
+    return job
 
 
 def process_started_at(pid):
@@ -1292,7 +1295,7 @@ def watch_job(identifier, worker_fd, project_fd, supervisor_fd):
                         # cannot hand over the previous run's output.
                         (directory / "artifact.bin").unlink(missing_ok=True)
                         collected = {"artifactStale": True,
-                                     "artifactNote": "This run left the configured artifact untouched."}
+                                     "artifactError": "This run left the configured artifact untouched."}
                 fields.update(collected)
         except (OSError, TypeError, ValueError, KeyError, subprocess.SubprocessError):
             fields["error"] = "The Linux job could not run. Check the configured executable and folder."

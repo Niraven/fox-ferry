@@ -59,6 +59,22 @@ For an optional agent integration, register this as a local stdio command with a
 uv run --with 'mcp>=2,<3' python /absolute/path/to/script/handoff-fox-jobs.py user@host mcp
 ```
 
+## Manual hardware checks
+
+Five programs under `script/` need a live Linux host and a real pasteboard, so CI does not build or run them. They are what produced the evidence lines in `docs/SUPPORT.md`, and they are the fastest way to re-record a cell after changing the transport, the transfer path, or pairing.
+
+Fixtures differ per program, and every check leaves state behind, so start each from a fresh account. `PairingChecks first-pair` wants a headless login with no `gliff-server` and no Wayland clipboard tools: it asserts the freshly installed receiver reports `needsGliff` and `clipboardAvailable == false`, so pairing from a graphical desktop aborts it right after installation. `PeerChecks` with a config saves a project it never removes. The programs that open a desktop or share a clipboard need a graphical Wayland session, and the two clipboard checks leave their fixtures on that session's clipboard (`ClipboardChecks push` its Mac text, `AutomaticClipboardChecks` `Existing Linux selection` and then its own text), so run them in a disposable one.
+
+| Program | Arguments | What it exercises |
+| --- | --- | --- |
+| `PeerChecks.swift` | `ALIAS [SSH_CONFIG]` | Address validation always. With a config, an installed receiver that has no saved projects, plus an existing `~/demo-project` directory: it pairs, saves `Debian project` there, and gets the same project back on reconnect. Without one, listing the saved projects, `open`, `scrape`, and a build with a verified artifact; the host must already have a buildable `Waynergy Mac keymap` project and an `Open Design` project. |
+| `PairingChecks.swift` | `ALIAS SSH_CONFIG RECEIVER_PATH unknown-host\|first-pair` | An unknown host key, then a first pairing that installs the receiver. Needs a headless alias with no receiver yet, no `gliff-server`, and no clipboard tools. `unknown-host` leaves the key untrusted, so between the two runs verify the fingerprint, trust the key, and set up key authentication. |
+| `HandoffChecks.swift` | `send\|receive\|link ALIAS SSH_CONFIG PATH` | `send`: one file into the workspace inbox with a matching checksum, needing an `Open Design` project with `home` and `workspace` volumes. `receive`: takes the 4 MiB `handoff-reconnect-sample.bin` left queued by the interrupted-acknowledgment step, downloads it twice into `PATH`, and asserts a single copy of the expected size. `link`: checks the URL filter and has the host open an HTTPS link. |
+| `ClipboardChecks.swift` | `push\|pull ALIAS SSH_CONFIG` | `push` refuses a concealed item, then sends UTF-8 text. `pull` expects the Linux clipboard to hold two lines; set it with `printf 'Linux → Mac λ\nFinal newline\n' \| wl-copy`. Both use a private pasteboard on the Mac. |
+| `AutomaticClipboardChecks.swift` | `ALIAS SSH_CONFIG` | The watcher stream from both sides: each direction arrives without echo, a concealed Mac item stays local, and pause and resume keep the starting selections before sharing the next copy. |
+
+Compile them the way `script/check_mac.sh` compiles its checks, replacing the checks file.
+
 ## What CI runs
 
 `script/check_mac.sh` builds the app on macOS. On Linux, unit discovery runs the receiver and CLI suites, the documentation-site tests, and `script/test_ssh_roundtrip.py`, which starts a local `sshd` and drives the exact remote command and install bootstrap the app uses. That transport test skips itself when it cannot start `sshd` or when a receiver is already installed in the home directory.

@@ -78,10 +78,8 @@ struct InputServiceChecks {
         precondition((try? InputLayout(text: linksOnly, mac: "studio"))?.edge == .right)
         let unexpectedLink = config.replacingOccurrences(of: "right = linux", with: "up = linux")
         precondition((try? InputLayout(text: unexpectedLink, mac: "studio")) == nil)
-        let healthy = CitadelActivity(scraperReady: true, hermesActive: true,
-                                     herdrAgents: 0, reviews: 0, workspaceFreeGiB: 699)
-        let attention = CitadelActivity(scraperReady: true, hermesActive: true,
-                                       herdrAgents: 0, reviews: 2, workspaceFreeGiB: 14)
+        let healthy = CitadelActivity(reviews: 0, workspaceFreeGiB: 699)
+        let attention = CitadelActivity(reviews: 2, workspaceFreeGiB: 14)
         precondition(!healthy.needsAttention)
         precondition(attention.attentionSummary == "2 in review · Workspace low")
         if CommandLine.arguments.contains("--live") {
