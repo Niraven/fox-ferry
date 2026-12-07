@@ -59,4 +59,4 @@ When a change alters what users can do or what has been verified, update the doc
 - Are there tests for the failure path, not only the happy one? Interrupted transfers, lost acknowledgments, and dead workers are the cases this project cares about.
 - Does the vocabulary match? Transfer tickets, receipts, presets, jobs, and artifacts mean specific things here.
 
-[Report a bug](https://github.com/Niraven/handoff-fox/issues/new?template=bug_report.md) · [Request a feature](https://github.com/Niraven/handoff-fox/issues/new?template=feature_request.md) · [Security policy](SECURITY.md)
+[Report a bug](https://github.com/Niraven/fox-ferry/issues/new?template=bug_report.md) · [Request a feature](https://github.com/Niraven/fox-ferry/issues/new?template=feature_request.md) · [Security policy](SECURITY.md)

@@ -69,4 +69,4 @@ Links, saved-project shortcuts, job cancellation, and the research fetch are imp
 - A Developer ID signed, notarized Mac installer. The packaged app is ad-hoc signed, and building from source is the verified path [10]. See [SETUP.md, Pair and open Linux](SETUP.md#pair-and-open-linux).
 - The Mac target is macOS 14 or later on Apple Silicon. The preview was built and run on one Apple Silicon Mac [SETUP.md, What you need](SETUP.md#what-you-need).
 
-[Protocol reference](PROTOCOL.md) · [Security policy](../SECURITY.md) · [Share feedback about your setup](https://github.com/Niraven/handoff-fox/issues/new?template=preview-feedback.md)
+[Protocol reference](PROTOCOL.md) · [Security policy](../SECURITY.md) · [Share feedback about your setup](https://github.com/Niraven/fox-ferry/issues/new?template=preview-feedback.md)

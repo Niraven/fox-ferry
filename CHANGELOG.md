@@ -106,6 +106,6 @@ All notable changes to Fox Ferry are recorded here. The format follows [Keep a C
 - Build and install scripts for both halves: `--verify`, `--install`, and an ad-hoc signed `--package` test ZIP, plus installers for the receiver, the tray, and the Hyprland hotkey.
 - Third-party notices and the pinned upstream manifests for the bundled viewer and keymap patches.
 
-[Unreleased]: https://github.com/Niraven/handoff-fox/compare/v0.1.1-preview.2...HEAD
-[0.1.1-preview.2]: https://github.com/Niraven/handoff-fox/releases/tag/v0.1.1-preview.2
-[0.1.0-preview.1]: https://github.com/Niraven/handoff-fox/releases/tag/v0.1.0-preview.1
+[Unreleased]: https://github.com/Niraven/fox-ferry/compare/v0.1.1-preview.2...HEAD
+[0.1.1-preview.2]: https://github.com/Niraven/fox-ferry/releases/tag/v0.1.1-preview.2
+[0.1.0-preview.1]: https://github.com/Niraven/fox-ferry/releases/tag/v0.1.0-preview.1

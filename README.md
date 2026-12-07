@@ -4,7 +4,7 @@
 
 Pair a Linux computer you already reach over SSH. Use Fox Ferry to send it a file, return to a saved project, or check a running job. If Linux is running a supported graphical session, you can also open its desktop in a Mac window.
 
-[Build from source](docs/SETUP.md) · [Preview releases](https://github.com/Niraven/handoff-fox/releases) · [Tell us what works on your setup](https://github.com/Niraven/handoff-fox/issues/new?template=preview-feedback.md)
+[Build from source](docs/SETUP.md) · [Preview releases](https://github.com/Niraven/fox-ferry/releases) · [Tell us what works on your setup](https://github.com/Niraven/fox-ferry/issues/new?template=preview-feedback.md)
 
 **Experimental source preview.** The Mac build uses an ad-hoc signature. A signed and notarized installer is still planned. The support matrix lists which actions have been verified on each setup. [Support matrix](docs/SUPPORT.md)
 

@@ -991,7 +991,7 @@ struct Workbench: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Label("Set up Linux desktop sharing", systemImage: "display")
-                    Link("Linux setup", destination: URL(string: "https://github.com/Niraven/handoff-fox/blob/main/docs/SETUP.md#open-the-linux-desktop")!)
+                    Link("Linux setup", destination: URL(string: "https://github.com/Niraven/fox-ferry/blob/main/docs/SETUP.md#open-the-linux-desktop")!)
                 }
                 if let hint = model.desktopSetupHint {
                     if let command = hint.command {

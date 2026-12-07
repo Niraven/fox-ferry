@@ -11,8 +11,8 @@
 
 ```sh
 brew install pkg-config gtk4 libadwaita rustup
-git clone https://github.com/Niraven/handoff-fox.git
-cd handoff-fox
+git clone https://github.com/Niraven/fox-ferry.git
+cd fox-ferry
 ./script/build_and_run.sh --install
 ```
 
@@ -122,4 +122,4 @@ Keyboard and clipboard support depend on the desktop session and input pairing. 
 
 ## Send feedback
 
-Tell us your Mac version, Linux distro and compositor, whether you used LAN or Tailscale, and where you got stuck. [Preview feedback](https://github.com/Niraven/handoff-fox/issues/new?template=preview-feedback.md)
+Tell us your Mac version, Linux distro and compositor, whether you used LAN or Tailscale, and where you got stuck. [Preview feedback](https://github.com/Niraven/fox-ferry/issues/new?template=preview-feedback.md)

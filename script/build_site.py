@@ -20,7 +20,7 @@ from typing import Optional
 
 
 REPO = Path(__file__).resolve().parents[1]
-REPOSITORY = "https://github.com/Niraven/handoff-fox"
+REPOSITORY = "https://github.com/Niraven/fox-ferry"
 DEFAULT_BRANCH = "main"
 DEFAULT_OUT = REPO / "site"
 

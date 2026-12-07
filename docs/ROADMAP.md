@@ -42,4 +42,4 @@ The first audience is people who work on a Mac and keep a Linux desktop or works
 - If the CLI row advances, prototype status events from one runtime. Carry only the device, project, task ID, state, and a link to its own UI. Compare it with opening the existing Linux job for logs or artifacts.
 - Measure how often users finish a cross-device task without opening a file manager, terminal, or remote desktop. That should guide which actions earn a place in the fox.
 
-[Try the source preview](SETUP.md) · [Share feedback about your setup](https://github.com/Niraven/handoff-fox/issues/new?template=preview-feedback.md)
+[Try the source preview](SETUP.md) · [Share feedback about your setup](https://github.com/Niraven/fox-ferry/issues/new?template=preview-feedback.md)

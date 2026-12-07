@@ -98,7 +98,7 @@ To prepare the public installer after Developer ID becomes available, inventory 
 Start on the Linux machine, from a checkout of this repository:
 
 ```sh
-./script/verify_distro.sh --report handoff-fox-distro.md
+./script/verify_distro.sh --report fox-ferry-distro.md
 ```
 
 It runs the receiver over the same JSON interface the Mac uses (`pair`, `job-list`, `agents`, `setup-hint`), so the answers are the ones a Mac will get rather than a shell impression of them. It reports the distribution, the session type, and the compositor it saw, records each host-side stage as pass or fail with the message behind the failure, and exits non-zero when a stage fails. Keep the report: it is the evidence line the support matrix needs.
