@@ -321,14 +321,7 @@ final class WorkbenchModel: ObservableObject {
         notice = nil
         defer { running = nil }
         do {
-            let path: String
-            if try await supportsDurableTransfers(on: target) {
-                path = try await inbox.sendFile(file, to: target, volume: volume)
-            } else {
-                path = try await Task.detached(priority: .userInitiated) {
-                    try FileHandoff.send(file, on: target, volume: volume)
-                }.value
-            }
+            let path = try await deliverFile(file, to: target, volume: volume)
             notice = "Saved on \(deviceName(target)): \(path)"
         } catch {
             self.error = error.localizedDescription
@@ -371,11 +364,65 @@ final class WorkbenchModel: ObservableObject {
     }
 
     func acceptFileDrop(_ items: [URL]) -> Bool {
-        guard let target = selected, running == nil, items.count == 1,
-              let file = items.first, file.isFileURL else { return false }
+        guard !items.isEmpty, items.allSatisfy(\.isFileURL) else { return false }
+        guard let target = selected else {
+            error = "Pair a Linux device before dropping files."
+            return false
+        }
+        guard running == nil else {
+            error = "Wait for the current action to finish, then drop the files again."
+            return false
+        }
+
         let volume = sendVolume
-        Task { await sendFile(file, volume: volume, to: target) }
+        let device = deviceName(target)
+        running = items.count == 1 ? "Sending to \(device)…" : "Sending \(items.count) items to \(device)…"
+        error = nil
+        notice = nil
+        clipboardFeedback = nil
+        Task { await sendDroppedItems(items, to: target, volume: volume, device: device) }
         return true
+    }
+
+    private func sendDroppedItems(_ items: [URL], to target: String, volume: String, device: String) async {
+        defer { running = nil }
+        var delivered = 0
+        var lastName = ""
+        var firstFailure: String?
+        for url in items {
+            do {
+                // Stage one archive at a time so a large drop doesn't create a pile of temporary ZIPs.
+                let item = try await Task.detached(priority: .userInitiated) {
+                    try FileDropSupport.prepareDropItems([url])[0]
+                }.value
+                defer { item.cleanup() }
+                _ = try await deliverFile(item.url, to: target, volume: volume)
+                delivered += 1
+                lastName = item.url.lastPathComponent
+            } catch {
+                if firstFailure == nil {
+                    firstFailure = "\(url.lastPathComponent) — \(error.localizedDescription)"
+                }
+            }
+        }
+        if let firstFailure {
+            error = items.count == 1 ? firstFailure :
+                "Sent \(delivered) of \(items.count) items to \(device). \(firstFailure)"
+        } else {
+            error = nil
+            notice = items.count == 1 ? "Sent \(lastName) to \(device)." :
+                "Sent \(delivered) items to \(device)."
+        }
+    }
+
+    private func deliverFile(_ file: URL, to target: String, volume: String) async throws -> String {
+        if try await supportsDurableTransfers(on: target) {
+            return try await inbox.sendFile(file, to: target, volume: volume)
+        }
+        // Keep existing pairings with receivers that predate durable transfers working.
+        return try await Task.detached(priority: .userInitiated) {
+            try FileHandoff.send(file, on: target, volume: volume)
+        }.value
     }
 
     func chooseReceiveFolder() {

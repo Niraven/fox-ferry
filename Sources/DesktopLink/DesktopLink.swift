@@ -195,6 +195,12 @@ final class LinkController: NSObject, NSApplicationDelegate {
             button.setAccessibilityLabel("Fox Ferry")
             button.target = self
             button.action = #selector(toggle)
+            button.addSubview(StatusBarDropOverlay(button: button) { [weak self] urls in
+                guard let self else { return false }
+                let accepted = self.workbenchModel.acceptFileDrop(urls)
+                self.showPopover(prewarm: false)
+                return accepted
+            })
         }
         redraw()
         model.$status.sink { [weak self] value in
@@ -306,11 +312,16 @@ final class LinkController: NSObject, NSApplicationDelegate {
     @objc func toggle() {
         if popover.isShown {
             popover.performClose(nil)
-        } else if let button = menuItem.button {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            Task { await model.loadActivity() }
-            Task { await workbenchModel.prewarm() }
+        } else {
+            showPopover()
         }
+    }
+
+    private func showPopover(prewarm: Bool = true) {
+        guard !popover.isShown, let button = menuItem.button else { return }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        Task { await model.loadActivity() }
+        if prewarm { Task { await workbenchModel.prewarm() } }
     }
 
     private func updateClipboard(inputConnected: Bool, desktopHost: String?, selected: String?) {
@@ -476,6 +487,7 @@ struct LinkPanel: View {
 
     private var noticeLine: (text: String, symbol: String, tone: Color)? {
         if let error = devices.error { return (error, "exclamationmark.circle", palette.danger) }
+        if let running = devices.running { return (running, "hourglass", palette.textSecondary) }
         if let message = desktop.message { return (message, "display.trianglebadge.exclamationmark", palette.warning) }
         if let feedback = devices.clipboardFeedback { return (feedback, "clipboard", palette.textSecondary) }
         if let notice = devices.notice { return (notice, "checkmark.circle", palette.textSecondary) }

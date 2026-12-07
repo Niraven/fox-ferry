@@ -336,14 +336,23 @@ def queue_for_mac(kind, value=None):
     if kind == "file":
         selected = Path(value)
         item["name"] = file_name(selected.name)
-        if not selected.is_file():
-            raise RequestError("Choose a regular file.")
-        with selected.open("rb") as source, partial.open("xb") as target:
-            try:
-                item["size"], item["sha256"] = copy_file(source, target)
-            except BaseException:
-                partial.unlink(missing_ok=True)
-                raise
+        try:
+            fd = os.open(selected, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError as error:
+            raise RequestError("Choose a regular file.") from error
+        try:
+            if not S_ISREG(os.fstat(fd).st_mode):
+                raise RequestError("Choose a regular file.")
+            with os.fdopen(fd, "rb") as source, partial.open("xb") as target:
+                fd = None
+                try:
+                    item["size"], item["sha256"] = copy_file(source, target)
+                except BaseException:
+                    partial.unlink(missing_ok=True)
+                    raise
+        finally:
+            if fd is not None:
+                os.close(fd)
     elif kind == "link":
         item["url"] = browser_url(value)
     elif kind not in {"projects", "desktop"}:

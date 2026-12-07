@@ -23,7 +23,7 @@ Pair a Linux computer you already reach over SSH. Use Fox Ferry to send it a fil
 
 Pairing uses your existing SSH access. The Mac checks the Linux host key and installs a user-level receiver when needed. A Tailscale connection was used in the live desktop test. The Linux machine can also be reached through a verified SSH alias on your network.
 
-The fox reacts to reconnects and can show the state of an approved Linux job. Drop a local file on the fox in Mac Quick Actions or on the Linux tray card to send it to the paired device.
+The fox reacts to reconnects and can show the state of an approved Linux job. Drop local files or folders onto the Mac menu-bar fox icon, Mac Quick Actions, or the Linux tray card to send them to the paired device.
 
 ## Try the source preview
 

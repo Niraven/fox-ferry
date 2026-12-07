@@ -28,3 +28,6 @@ swiftc -parse-as-library "$source"/{InputService,InputLayout,PeerClient,Handoff,
 swiftc -parse-as-library "$source"/{InputService,InputLayout,InputDiagnostics,PeerClient,Handoff,LinuxJobs}.swift \
     script/InputDiagnosticsChecks.swift -o "$check_dir/input-diagnostics"
 "$check_dir/input-diagnostics"
+swiftc -swift-version 6 -parse-as-library "$source/FileDropSupport.swift" \
+    script/FileDropChecks.swift -o "$check_dir/file-drop"
+"$check_dir/file-drop"
