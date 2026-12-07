@@ -17,8 +17,8 @@ enum EdgeDropGeometry {
         case left, right
     }
 
-    static let peekSize = CGSize(width: 68, height: 112)
-    static let armedSize = CGSize(width: 292, height: 112)
+    static let peekSize = CGSize(width: 58, height: 156)
+    static let armedSize = CGSize(width: 288, height: 156)
     static let approachDistance: CGFloat = 104
 
     /// Space kept between the shelf and the top and bottom of the usable screen.
@@ -86,8 +86,9 @@ private final class EdgeDropShelfPresentation: ObservableObject {
     @Published var reduceMotion = false
 }
 
-/// Organic bezel-hugging liquid gloop silhouette with concave surface-tension
-/// flares at the top and bottom where it emerges from the screen edge.
+/// Bezel-hugging vertical notch-ear silhouette: concave quarter-circle fillets
+/// where it meets the screen edge, straight horizontal shoulders, and rounded
+/// convex inner corners around a clean vertical inner face.
 private struct EdgeGloopShape: InsettableShape {
     let edge: EdgeDropGeometry.Edge
     var insetAmount: CGFloat = 0
@@ -100,73 +101,45 @@ private struct EdgeGloopShape: InsettableShape {
 
     static func cgPath(in rect: CGRect, edge: EdgeDropGeometry.Edge, inset: CGFloat = 0) -> CGPath {
         let r = rect.insetBy(dx: inset, dy: inset)
-        guard r.width > 4, r.height > 8 else { return CGPath(rect: r, transform: nil) }
-        let flare = min(20, r.height * 0.22)
-        let bulge = min(30, r.width * 0.44)
+        guard r.width > 8, r.height > 16 else { return CGPath(rect: r, transform: nil) }
+        let f = min(18, r.height * 0.16, r.width * 0.36)
+        let bodyHeight = r.height - 2 * f
+        let c = min(18, bodyHeight * 0.45, max(4, r.width - f - 2))
+        let topY = r.minY
+        let botY = r.maxY
         let path = CGMutablePath()
 
         if edge == .right {
-            // Flush along maxX (screen right edge), swelling smoothly to minX.
             let xEdge = r.maxX
             let xInner = r.minX
-            let topY = r.minY
-            let botY = r.maxY
-            let midY = r.midY
-
             path.move(to: CGPoint(x: xEdge, y: topY))
-            // Top concave meniscus pulling smoothly out from the screen edge.
-            path.addCurve(
-                to: CGPoint(x: xInner + bulge, y: topY + flare),
-                control1: CGPoint(x: xEdge - bulge * 0.25, y: topY + flare * 0.92),
-                control2: CGPoint(x: xInner + bulge * 1.45, y: topY + flare * 0.96)
-            )
-            // Plump rounded liquid dome on the inner (left) side.
-            path.addCurve(
-                to: CGPoint(x: xInner, y: midY),
-                control1: CGPoint(x: xInner + bulge * 0.28, y: topY + flare * 1.08),
-                control2: CGPoint(x: xInner, y: midY - r.height * 0.24)
-            )
-            path.addCurve(
-                to: CGPoint(x: xInner + bulge, y: botY - flare),
-                control1: CGPoint(x: xInner, y: midY + r.height * 0.24),
-                control2: CGPoint(x: xInner + bulge * 0.28, y: botY - flare * 1.08)
-            )
-            // Bottom concave meniscus merging seamlessly back into the screen edge.
-            path.addCurve(
-                to: CGPoint(x: xEdge, y: botY),
-                control1: CGPoint(x: xInner + bulge * 1.45, y: botY - flare * 0.96),
-                control2: CGPoint(x: xEdge - bulge * 0.25, y: botY - flare * 0.92)
-            )
+            path.addQuadCurve(to: CGPoint(x: xEdge - f, y: topY + f),
+                              control: CGPoint(x: xEdge, y: topY + f))
+            path.addLine(to: CGPoint(x: xInner + c, y: topY + f))
+            path.addQuadCurve(to: CGPoint(x: xInner, y: topY + f + c),
+                              control: CGPoint(x: xInner, y: topY + f))
+            path.addLine(to: CGPoint(x: xInner, y: botY - f - c))
+            path.addQuadCurve(to: CGPoint(x: xInner + c, y: botY - f),
+                              control: CGPoint(x: xInner, y: botY - f))
+            path.addLine(to: CGPoint(x: xEdge - f, y: botY - f))
+            path.addQuadCurve(to: CGPoint(x: xEdge, y: botY),
+                              control: CGPoint(x: xEdge, y: botY - f))
             path.closeSubpath()
         } else {
-            // Flush along minX (screen left edge), swelling smoothly to maxX.
             let xEdge = r.minX
             let xInner = r.maxX
-            let topY = r.minY
-            let botY = r.maxY
-            let midY = r.midY
-
             path.move(to: CGPoint(x: xEdge, y: topY))
-            path.addCurve(
-                to: CGPoint(x: xInner - bulge, y: topY + flare),
-                control1: CGPoint(x: xEdge + bulge * 0.25, y: topY + flare * 0.92),
-                control2: CGPoint(x: xInner - bulge * 1.45, y: topY + flare * 0.96)
-            )
-            path.addCurve(
-                to: CGPoint(x: xInner, y: midY),
-                control1: CGPoint(x: xInner - bulge * 0.28, y: topY + flare * 1.08),
-                control2: CGPoint(x: xInner, y: midY - r.height * 0.24)
-            )
-            path.addCurve(
-                to: CGPoint(x: xInner - bulge, y: botY - flare),
-                control1: CGPoint(x: xInner, y: midY + r.height * 0.24),
-                control2: CGPoint(x: xInner - bulge * 0.28, y: botY - flare * 1.08)
-            )
-            path.addCurve(
-                to: CGPoint(x: xEdge, y: botY),
-                control1: CGPoint(x: xInner - bulge * 1.45, y: botY - flare * 0.96),
-                control2: CGPoint(x: xEdge + bulge * 0.25, y: botY - flare * 0.92)
-            )
+            path.addQuadCurve(to: CGPoint(x: xEdge + f, y: topY + f),
+                              control: CGPoint(x: xEdge, y: topY + f))
+            path.addLine(to: CGPoint(x: xInner - c, y: topY + f))
+            path.addQuadCurve(to: CGPoint(x: xInner, y: topY + f + c),
+                              control: CGPoint(x: xInner, y: topY + f))
+            path.addLine(to: CGPoint(x: xInner, y: botY - f - c))
+            path.addQuadCurve(to: CGPoint(x: xInner - c, y: botY - f),
+                              control: CGPoint(x: xInner, y: botY - f))
+            path.addLine(to: CGPoint(x: xEdge + f, y: botY - f))
+            path.addQuadCurve(to: CGPoint(x: xEdge, y: botY),
+                              control: CGPoint(x: xEdge, y: botY - f))
             path.closeSubpath()
         }
         return path
@@ -249,11 +222,12 @@ private struct EdgeDropShelfCard: View {
         .background {
             ZStack {
                 EdgeDropGlass(edge: state.edge)
+                silhouette.fill(Color.black.opacity(0.62))
                 silhouette.fill(
                     RadialGradient(colors: [
-                        (taken ? palette.success : palette.accent).opacity(armed || taken ? 0.34 : 0.12),
+                        (taken ? palette.success : palette.accent).opacity(armed || taken ? 0.30 : 0.08),
                         .clear
-                    ], center: left ? .leading : .trailing, startRadius: 8, endRadius: expanded ? 220 : 62)
+                    ], center: left ? .leading : .trailing, startRadius: 6, endRadius: expanded ? 210 : 54)
                 )
             }
         }
@@ -543,7 +517,8 @@ final class EdgeDropShelfController {
         state.target = targetName()
         state.retracting = false
         state.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let frame = EdgeDropGeometry.panelFrame(for: point, in: screen.visibleFrame,
+        let anchorPoint = CGPoint(x: point.x, y: screen.visibleFrame.midY)
+        let frame = EdgeDropGeometry.panelFrame(for: anchorPoint, in: screen.visibleFrame,
                                                 edge: edge, size: EdgeDropGeometry.peekSize,
                                                 screenFrame: screen.frame)
         panel.setFrame(frame, display: panel.isVisible)
