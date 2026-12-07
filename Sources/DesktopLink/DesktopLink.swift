@@ -185,6 +185,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
             clipboardSync: clipboardSync,
             desktop: desktop,
             inbox: inbox,
+            portForwards: inbox.portForwards,
             close: { [weak self] in self?.popover.performClose(nil) },
             workbench: { [weak self] in self?.showWorkbench() }
         ))
@@ -214,6 +215,9 @@ final class LinkController: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.updateClipboard(inputConnected: self.model.status?.connected == true, desktopHost: self.desktop.activeHost,
                                  selected: address)
+        }.store(in: &observations)
+        workbenchModel.$selected.removeDuplicates().dropFirst().sink { [weak self] _ in
+            self?.inbox.portForwards.stopAll()
         }.store(in: &observations)
         workbenchModel.$receivingPeer.removeDuplicates().sink { [weak self] address in
             self?.startInbox(for: address)
@@ -341,6 +345,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        inbox.portForwards.stopAll()
         desktop.disconnect()
         refreshLoop?.cancel()
         if let hotkey { UnregisterEventHotKey(hotkey) }
@@ -430,6 +435,7 @@ struct LinkPanel: View {
     @ObservedObject var clipboardSync: ClipboardSync
     @ObservedObject var desktop: RemoteDesktop
     @ObservedObject var inbox: HandoffInbox
+    @ObservedObject var portForwards: PortForwardManager
     let close: () -> Void
     let workbench: () -> Void
 
@@ -440,6 +446,7 @@ struct LinkPanel: View {
     @State private var jobsReachable: Bool?
     @State private var pairingAddress = ""
     @State private var pairing = false
+    @State private var discoveredPeers: [PeerDiscovery.Candidate] = []
     @State private var enteringLink = false
     @State private var showsInputLayout = false
     @State private var link = ""
@@ -481,6 +488,7 @@ struct LinkPanel: View {
                 if showsJobs { jobActivity }
                 if showsAgents, !devices.agentsUnavailable { agentRow }
             }
+            activeForwardRows
             if let line = noticeLine {
                 Label(line.text, systemImage: line.symbol)
                     .font(.system(size: 11))
@@ -646,6 +654,7 @@ struct LinkPanel: View {
                 .accessibilityLabel("SSH address")
                 .onSubmit(pair)
                 .onChange(of: pairingAddress) { _, _ in devices.clearPairingError() }
+            discoveredPeerRows
             Button(pairing ? "Pairing…" : "Pair Linux") { pair() }
                 .buttonStyle(FoxPrimaryButtonStyle())
                 .disabled(pairing || !PeerClient.validAddress(trimmedPair))
@@ -676,6 +685,74 @@ struct LinkPanel: View {
         .padding(11)
         .foxCard()
         .onAppear { pairFocused = true }
+        .task {
+            let candidates = await PeerDiscovery.discover()
+            if !Task.isCancelled { discoveredPeers = candidates }
+        }
+    }
+
+    @ViewBuilder private var discoveredPeerRows: some View {
+        if !discoveredPeers.isEmpty {
+            Text("Discovered SSH addresses")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(palette.textSecondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(discoveredPeers) { peer in
+                        Button {
+                            pairingAddress = peer.address
+                            pairFocused = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "desktopcomputer")
+                                Text(peer.name).lineLimit(1)
+                                if peer.address != peer.name {
+                                    Text(peer.address)
+                                        .foregroundStyle(palette.textTertiary)
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .buttonStyle(FoxSecondaryButtonStyle(compact: true))
+                        .help("Use \(peer.address) as the SSH address")
+                    }
+                }
+            }
+            .frame(height: CGFloat(min(discoveredPeers.count, 3)) * 27)
+            .disabled(pairing)
+        }
+    }
+
+    @ViewBuilder private var activeForwardRows: some View {
+        if !portForwards.activeForwards.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                Label("Forwarded Linux ports", systemImage: "arrow.left.arrow.right")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(portForwards.activeForwards) { forward in
+                            HStack(spacing: 6) {
+                                Text("\(devices.deviceName(forward.address)) · :\(forward.remotePort)")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                                    .help("127.0.0.1:\(forward.localPort) on this Mac")
+                                Spacer(minLength: 0)
+                                Button("Stop") { portForwards.stop(forward.id) }
+                                    .buttonStyle(FoxSecondaryButtonStyle(compact: true))
+                                    .accessibilityLabel("Stop forwarding Linux port \(forward.remotePort)")
+                            }
+                        }
+                    }
+                }
+                .frame(height: CGFloat(min(portForwards.activeForwards.count, 3)) * 28)
+            }
+            .padding(9)
+            .foxCard(raised: false, radius: 10)
+        }
     }
 
     @ViewBuilder private var hostKeyPrompt: some View {

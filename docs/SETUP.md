@@ -63,6 +63,48 @@ Cross the selected edge of the Mac desktop to move to Linux. Cross the opposite 
 - **Clipboard** provides manual plain-text copy in both directions. Enable **Automatic** for each device you want to share with. An active desktop or configured input pairing is required. Wayland uses `wl-copy` and `wl-paste`.
 - For Linux-to-Mac handoffs, install the optional Linux tray using `./script/install_omarchy.sh`. Enable receiving from that device during pairing or under **Check connection**. The Linux quick panel queues files and links while the Mac is away. The Mac defaults to `~/Downloads/Handoff Fox` and lets you choose another folder for that peer.
 
+## Cloud and headless Linux
+
+A cloud VPS, a GPU box, or any server you reach over SSH pairs like a desktop. There is no display and no tray.
+
+1. Enter its SSH alias or `user@hostname` and choose **Pair Linux**. Compare the host key fingerprint, then choose **Trust and pair**.
+2. The receiver installs under `~/.local/bin`. **Send file…**, saved projects, approved jobs, and the shared clipboard work as they do on a desktop. **Open Desktop**, crossing, and the tray card need a graphical session, so they are unavailable here.
+3. A host saved in your SSH configuration appears under **Discovered SSH addresses** through peer discovery, beside Linux peers that Tailscale reports online.
+
+Headless file delivery uses the same ticket and receipt as a desktop. Nothing about where the file lands changes.
+
+### Clipboard without a display
+
+The headless bridge moves clipboard items over the same SSH connection. `--copy` reads standard input and stores it as the shared clipboard. `--paste` writes the shared clipboard to standard output.
+
+```sh
+# Put the last 200 lines of a log on the shared clipboard
+tail -n 200 build.log | desktop-link-peer --copy
+
+# Save the shared clipboard into a file
+desktop-link-peer --paste > note.txt
+
+# Move a PNG in either direction
+desktop-link-peer --copy --type image/png < diagram.png
+desktop-link-peer --paste --type image/png > diagram.png
+```
+
+Text is capped at 64 KiB. A PNG image travels as `image/png`, up to 16 MiB. With **Automatic** clipboard enabled for the device, this is the same clipboard the Mac sees: copy on the box and paste on the Mac, or the other way. Automatic sharing skips a selection that its source marked concealed or transient, including a password-manager entry.
+
+Inside `tmux`, `--copy` also loads the text into the tmux paste buffer, so it stays available when the SSH session drops.
+
+### Open a dev server in your Mac browser
+
+A dev server on a cloud box usually listens on `localhost` and cannot be reached from your Mac. Port handoff tunnels that port to your Mac instead of exposing it.
+
+1. Start the server on the box as usual, for example `npm run dev`, and note the port it prints.
+2. Queue its address from the box: `desktop-link-peer --queue link http://localhost:3000`.
+3. Fox Ferry opens an SSH forward to that port and opens the page in your Mac browser at a loopback address.
+
+Open **All controls** to see active tunnels under **Forwarded Linux ports**. Choose **Stop** to close one; switching devices or quitting Fox Ferry closes them all. If nothing opens, check that receiving is enabled for this device under **Check connection**.
+
+Only the port you name is forwarded, and the tunnel listens on `127.0.0.1` on the Mac, so neither the tunnel nor the service is reachable from your network.
+
 ## Tested Linux setups
 
 | Linux setup | Verified |

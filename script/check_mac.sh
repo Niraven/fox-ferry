@@ -13,8 +13,11 @@ swiftc -parse-as-library "$source/LinuxJobs.swift" \
 swiftc -parse-as-library "$source"/{FoxDesign,PeerClient,LinuxJobs,Handoff,RemoteDesktop}.swift \
     script/ConnectionChecks.swift -o "$check_dir/connection"
 "$check_dir/connection"
-swiftc -parse-as-library "$source"/{Handoff,TransferInbox,ClipboardSync,ClipboardTransfer,PeerClient,LinuxJobs}.swift \
+swiftc -parse-as-library "$source"/{Handoff,TransferInbox,PortHandoff,ClipboardSync,ClipboardTransfer,PeerClient,LinuxJobs}.swift \
     script/TransferInboxChecks.swift -o "$check_dir/transfer"
+swiftc -parse-as-library "$source"/{PortHandoff,PeerDiscovery,PeerClient,LinuxJobs,Handoff}.swift \
+    script/PortHandoffChecks.swift -o "$check_dir/port-handoff"
+"$check_dir/port-handoff"
 swiftc -parse-as-library "$source/PreferenceMigration.swift" \
     script/PreferenceMigrationChecks.swift -o "$check_dir/preferences"
 "$check_dir/preferences"

@@ -71,6 +71,7 @@ final class HandoffInbox: ObservableObject {
     @Published private(set) var records: [HandoffTransfer] = []
     @Published private(set) var lastReceived: String?
     @Published private(set) var problem: String?
+    let portForwards = PortForwardManager()
 
     private let storage: URL
     private let defaults: UserDefaults
@@ -115,6 +116,7 @@ final class HandoffInbox: ObservableObject {
     }
 
     func start(address: String?, openProjects: @escaping () -> Void, openDesktop: ((String) -> Void)? = nil) {
+        if address != listeningTo { portForwards.stopAll() }
         loop?.cancel()
         loop = nil
         listeningTo = nil
@@ -389,7 +391,7 @@ final class HandoffInbox: ObservableObject {
                     try save(current)
                     lastReceived = "Received \(saved.lastPathComponent)."
                 } else {
-                    try deliverAction(incoming)
+                    try await deliverAction(incoming, permit: permit)
                 }
             } catch {
                 try? saveFailure(incoming, error)
@@ -405,15 +407,21 @@ final class HandoffInbox: ObservableObject {
         }
     }
 
-    private func deliverAction(_ record: HandoffTransfer) throws {
-        guard listeningTo == record.address else { throw failure("This device is no longer the receive target.") }
-        let url = record.item.url.flatMap(FileHandoff.browserURL)
+    private func deliverAction(_ record: HandoffTransfer, permit: FileHandoff.ReceivePermit) async throws {
+        guard receivePermit === permit else { throw failure("This device is no longer the receive target.") }
+        var url = record.item.url.flatMap(FileHandoff.browserURL)
+        var forwarded = false
         switch record.item.kind {
         case "projects": break
         case "desktop":
             guard openDesktop != nil else { throw failure("Open Desktop is unavailable on this Mac.") }
         case "link":
-            guard url != nil else { throw failure("The queued link is not a valid browser URL.") }
+            guard let link = url else { throw failure("The queued link is not a valid browser URL.") }
+            if PortHandoff.isLoopback(link) {
+                url = try await portForwards.forwardURL(link, from: record.address, sshConfig: sshConfig)
+                guard receivePermit === permit else { throw failure("Receiving from this device was paused.") }
+                forwarded = true
+            }
         default:
             throw failure("Update Fox Ferry to receive this kind of transfer.")
         }
@@ -430,7 +438,7 @@ final class HandoffInbox: ObservableObject {
             lastReceived = "Opened Desktop from Linux."
         case "link":
             if let url, NSWorkspace.shared.open(url) {
-                lastReceived = "Opened a link from Linux."
+                lastReceived = forwarded ? "Opened a forwarded localhost link from Linux." : "Opened a link from Linux."
             } else {
                 try save(record)
                 throw failure("Could not open the queued link on this Mac.")

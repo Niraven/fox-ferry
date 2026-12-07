@@ -3,6 +3,7 @@
 
 import base64
 from hashlib import sha256
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -50,6 +51,72 @@ if [ "$2" = "--watch" ]; then
 fi
 exit 1
 """
+
+
+XCLIP = """#!/bin/sh
+printf '%s\\n' "$*" >> "$STATE/xclip.calls"
+case " $* " in
+    *" -out "*) test -f "$STATE/xclip.out" && cat "$STATE/xclip.out" ;;
+    *) cat > "$STATE/xclip.in" ;;
+esac
+"""
+
+
+def load_peer_module():
+    spec = importlib.util.spec_from_file_location("desktop_link_peer_under_test", PEER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class X11ImageClipboardTests(unittest.TestCase):
+    """xclip provides the same image clipboard parity as wl-clipboard."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix="handoff-fox-x11-")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.state = self.root / "state"
+        self.state.mkdir()
+        tool = self.bin / "xclip"
+        tool.write_text(XCLIP)
+        tool.chmod(0o755)
+        self.env = os.environ | {
+            "HOME": str(self.root),
+            "PATH": os.pathsep.join((str(self.bin), "/bin", "/usr/bin")),
+            "DISPLAY": ":99",
+            "STATE": str(self.state),
+            "XDG_STATE_HOME": str(self.state),
+        }
+        self.env.pop("WAYLAND_DISPLAY", None)
+
+    def calls(self):
+        return (self.state / "xclip.calls").read_text().splitlines()
+
+    def test_put_and_read_image_use_xclip_targets(self):
+        peer = load_peer_module()
+        png = b"\x89PNG\r\n\x1a\nx11-image-bytes"
+        peer.put_clipboard_image(png, self.env)
+        self.assertEqual((self.state / "xclip.in").read_bytes(), png)
+        self.assertIn("-selection clipboard -t image/png -i", self.calls())
+
+        (self.state / "xclip.out").write_bytes(png)
+        self.assertEqual(peer.read_clipboard_image(self.env), png)
+        self.assertIn("-selection clipboard -out -target image/png", self.calls())
+
+    def test_pair_reports_the_x11_mode(self):
+        run = subprocess.run(
+            [sys.executable, str(PEER)], env=self.env, capture_output=True, timeout=20,
+            input=json.dumps({"version": 1, "action": "pair"}).encode(),
+        )
+        self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace"))
+        reply = json.loads(run.stdout)
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["clipboardMode"], "x11")
+        self.assertTrue(reply["clipboardAvailable"])
+        self.assertTrue(reply["clipboardImageAvailable"])
 
 
 class ClipboardPrivacyTests(unittest.TestCase):

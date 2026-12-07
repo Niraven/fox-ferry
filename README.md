@@ -41,5 +41,5 @@ The fox reacts to reconnects and can show the state of an approved Linux job. Dr
 
 [Development and upstream updates](docs/DEVELOPMENT.md) · [MIT license](LICENSE) · [Third-party notices](dependencies/licenses/README.md)
 
-**Project files** · [Security policy](SECURITY.md) · [Receiver protocol](docs/PROTOCOL.md) · [Support matrix](docs/SUPPORT.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
+**Project files** · [Glossary](docs/GLOSSARY.md) · [Security policy](SECURITY.md) · [Receiver protocol](docs/PROTOCOL.md) · [Support matrix](docs/SUPPORT.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
