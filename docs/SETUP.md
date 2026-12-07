@@ -38,6 +38,11 @@ If you already installed the receiver with an earlier preview, run `./script/ins
 
 File delivery works on a Linux machine without a graphical desktop.
 
+### Drop at the screen edge, paste on arrival
+
+- **Edge Drop Shelf:** drag files or folders to the shared edge of your Mac screen and let go. The drop lands on the paired Linux computer, using the same destination and receipts as **Send file…**.
+- **Paste on arrival:** a landed file is also placed on the receiving computer’s clipboard as a file list. Click any chat box, editor, or upload field and press **Ctrl + V** on Linux or **Cmd + V** on Mac to attach the file without browsing for it. This is best effort: if no graphical clipboard is available, the transfer still completes normally.
+
 ## Open the Linux desktop
 
 Sign in to Hyprland on Linux and install the desktop-sharing server. If setup is incomplete, **All controls** shows the setup guide or an installation command when available. [Linux server installation](https://github.com/omacom/gliff)

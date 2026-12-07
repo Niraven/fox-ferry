@@ -165,6 +165,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
     private var quickWindow: NSPanel?
     private let inbox = HandoffInbox()
     private let notifier = FoxNotifier()
+    private var edgeDropShelf: EdgeDropShelfController?
     private var announcedJobs = Set<String>()
     private let desktop = RemoteDesktop()
     private var hotkey: EventHotKeyRef?
@@ -203,6 +204,17 @@ final class LinkController: NSObject, NSApplicationDelegate {
             })
         }
         redraw()
+        edgeDropShelf = EdgeDropShelfController(
+            onDrop: { [weak self] urls in
+                guard let self else { return false }
+                let accepted = self.workbenchModel.acceptFileDrop(urls)
+                self.showPopover(prewarm: false)
+                return accepted
+            },
+            targetName: { [weak self] in self?.workbenchModel.selectedName ?? "Linux" }
+        )
+        updateEdgeShelf(selected: workbenchModel.selected, layout: model.layout)
+        if model.inputPeerAddress != nil { Task { await model.loadLayout() } }
         model.$status.sink { [weak self] value in
             guard let self else { return }
             self.menuItem.button?.toolTip = self.model.inputPeerAddress.flatMap { _ in value?.title } ?? "Fox Ferry"
@@ -221,6 +233,14 @@ final class LinkController: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.updateClipboard(inputConnected: self.model.status?.connected == true, desktopHost: self.desktop.activeHost,
                                  selected: address)
+        }.store(in: &observations)
+        workbenchModel.$selected.removeDuplicates().sink { [weak self] address in
+            guard let self else { return }
+            self.updateEdgeShelf(selected: address, layout: self.model.layout)
+        }.store(in: &observations)
+        model.$layout.sink { [weak self] layout in
+            guard let self else { return }
+            self.updateEdgeShelf(selected: self.workbenchModel.selected, layout: layout)
         }.store(in: &observations)
         workbenchModel.$selected.removeDuplicates().dropFirst().sink { [weak self] _ in
             self?.inbox.portForwards.stopAll()
@@ -333,6 +353,18 @@ final class LinkController: NSObject, NSApplicationDelegate {
         clipboardSync.setTarget(selected, connected: sameInput || sameDesktop || headlessReachable)
     }
 
+    /// Keep the edge drop shelf on the edge the mouse layout already crosses.
+    /// Without a configured layout it still offers the right edge, and it stays
+    /// off entirely while no Linux device is paired.
+    private func updateEdgeShelf(selected: String?, layout: InputLayout?) {
+        guard let shelf = edgeDropShelf else { return }
+        guard selected != nil else {
+            shelf.activeEdge = nil
+            return
+        }
+        shelf.activeEdge = layout?.edge == .left ? .left : .right
+    }
+
     private func startInbox(for address: String?) {
         inbox.start(address: address, openProjects: { [weak self] in
             self?.showWorkbench()
@@ -368,6 +400,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         inbox.portForwards.stopAll()
+        edgeDropShelf?.stop()
         desktop.disconnect()
         refreshLoop?.cancel()
         if let hotkey { UnregisterEventHotKey(hotkey) }

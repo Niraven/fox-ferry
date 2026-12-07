@@ -389,7 +389,8 @@ final class HandoffInbox: ObservableObject {
                     guard receivePermit === permit else { throw failure("Receiving from this device was paused.") }
                     current.finish(path: saved.path)
                     try save(current)
-                    lastReceived = "Received \(saved.lastPathComponent)."
+                    lastReceived = copyArrivedFileToPasteboard(saved)
+                        ?? "Received \(saved.lastPathComponent)."
                 } else {
                     try await deliverAction(incoming, permit: permit)
                 }
@@ -455,6 +456,17 @@ final class HandoffInbox: ObservableObject {
         failed.status = .retry
         failed.error = error.localizedDescription
         try save(failed)
+    }
+
+    /// Best effort: put the landed file on the Mac clipboard as a file URL so
+    /// Cmd+V attaches it without browsing to the receive folder. A password
+    /// manager's concealed or transient selection is never overwritten.
+    private func copyArrivedFileToPasteboard(_ file: URL) -> String? {
+        guard !ClipboardTransfer.isProtected(.general) else { return nil }
+        let board = NSPasteboard.general
+        board.clearContents()
+        guard board.writeObjects([file as NSURL]) else { return nil }
+        return "Saved \(file.lastPathComponent) — Cmd+V to paste."
     }
 
     private func request(_ request: PeerRequest, on address: String) async throws -> PeerReply {

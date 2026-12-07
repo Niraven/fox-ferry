@@ -663,6 +663,24 @@ def upload_status(ticket, digest):
     return delivered_reply(state, digest)
 
 
+def stage_landed_file_clipboard(path):
+    """Best effort: offer a landed file as a file URI on the Wayland clipboard.
+
+    A paste target such as a chat box can then receive the file directly. Every
+    failure, including running without a display, must leave the transfer alone.
+    """
+    try:
+        env = graphical_environment()
+        if not env.get("WAYLAND_DISPLAY") or not shutil.which("wl-copy", path=env.get("PATH")):
+            return
+        uri_list = (Path(path).resolve().as_uri() + "\r\n").encode("utf-8")
+        subprocess.run(["wl-copy", "--type", "text/uri-list"], input=uri_list, env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=2, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def graphical_environment():
     env = os.environ.copy()
     if not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")) and shutil.which("systemctl"):
@@ -1069,12 +1087,20 @@ def clipboard_event(marker):
     state = os.environ.get("CLIPBOARD_STATE")
     if state is not None and state != "data":
         return
+    mime = os.environ.get("CLIPBOARD_TYPE")
+    if mime == "text/uri-list":
+        return
+    if not mime and raw and raw.startswith(b"file://") and b"\r\n" in raw:
+        return
     formats = subprocess.run(["wl-paste", "--list-types"], capture_output=True, timeout=3, check=False)
     if formats.returncode or protected_clipboard(formats.stdout):
         return
     names = [name.strip() for name in formats.stdout.splitlines() if name.strip()]
+    # A landed-file file list is only for local paste targets. Never echo it
+    # back to the Mac as shared clipboard text.
+    if b"text/uri-list" in names:
+        return
     has_text = any(name.startswith(b"text/plain") or name == b"UTF8_STRING" for name in names)
-    mime = os.environ.get("CLIPBOARD_TYPE")
     if has_text and (not mime or mime.startswith("text/plain") or mime in {"UTF8_STRING", "TEXT", "STRING"}):
         if raw and b"\x00" not in raw and len(raw) <= MAX_CLIPBOARD:
             try:
@@ -2140,6 +2166,8 @@ def main():
         args = sys.argv[1:]
         if args in (["--upload"], ["--upload-ticket"]):
             result = upload_file(durable=args == ["--upload-ticket"])
+            if args == ["--upload-ticket"] and result.get("path"):
+                stage_landed_file_clipboard(result["path"])
         elif len(args) in {2, 3} and args[0] == "--queue":
             result = {"handoffs": [queue_for_mac(args[1], args[2] if len(args) == 3 else None)]}
         else:

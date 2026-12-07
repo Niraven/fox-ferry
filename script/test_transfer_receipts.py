@@ -4,6 +4,7 @@
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -107,6 +108,62 @@ class TransferReceiptTests(unittest.TestCase):
         self.assertTrue(response["ok"])
         self.assertEqual(response["sha256"], checksum(body))
         self.assertEqual(Path(response["path"]).read_bytes(), body)
+
+    def test_upload_stages_landed_file_on_wayland_clipboard(self):
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        args_file = self.root / "wl-copy-args"
+        stdin_file = self.root / "wl-copy-stdin"
+        wl_copy = bindir / "wl-copy"
+        wl_copy.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s\\n' \"$@\" > {shlex.quote(str(args_file))}\n"
+            f"cat > {shlex.quote(str(stdin_file))}\n"
+        )
+        wl_copy.chmod(0o755)
+        self.env["PATH"] = str(bindir) + os.pathsep + self.env.get("PATH", "")
+        self.env["WAYLAND_DISPLAY"] = "wayland-test"
+        body = b"Clipboard arrival"
+        ticket = uuid.uuid4().hex
+
+        result = self.upload(ticket, body)
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(args_file.read_text().splitlines(), ["--type", "text/uri-list"])
+        expected = (self.folder / "project.txt").resolve().as_uri() + "\r\n"
+        self.assertEqual(stdin_file.read_bytes(), expected.encode("utf-8"))
+        self.assertTrue(self.status(ticket, checksum(body))["verified"])
+
+    def test_upload_succeeds_without_wl_copy(self):
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        self.env["PATH"] = str(bindir)
+        self.env["WAYLAND_DISPLAY"] = "wayland-test"
+        body = b"No clipboard helper"
+        ticket = uuid.uuid4().hex
+
+        result = self.upload(ticket, body)
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(Path(result["path"]).read_bytes(), body)
+        self.assertTrue(self.status(ticket, checksum(body))["verified"])
+
+    def test_upload_succeeds_when_wl_copy_fails(self):
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        wl_copy = bindir / "wl-copy"
+        wl_copy.write_text("#!/bin/sh\nexit 1\n")
+        wl_copy.chmod(0o755)
+        self.env["PATH"] = str(bindir) + os.pathsep + self.env.get("PATH", "")
+        self.env["WAYLAND_DISPLAY"] = "wayland-test"
+        body = b"Clipboard helper fails"
+        ticket = uuid.uuid4().hex
+
+        result = self.upload(ticket, body)
+
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(Path(result["path"]).read_bytes(), body)
+        self.assertTrue(self.status(ticket, checksum(body))["verified"])
 
     def test_mac_delivery_requires_an_acknowledged_file_ticket(self):
         sample = self.root / "pilot.txt"
