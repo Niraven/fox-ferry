@@ -17,9 +17,9 @@ enum EdgeDropGeometry {
         case left, right
     }
 
-    static let peekSize = CGSize(width: 48, height: 60)
-    static let armedSize = CGSize(width: 240, height: 60)
-    static let approachDistance: CGFloat = 64
+    static let peekSize = CGSize(width: 68, height: 112)
+    static let armedSize = CGSize(width: 292, height: 112)
+    static let approachDistance: CGFloat = 104
 
     /// Space kept between the shelf and the top and bottom of the usable screen.
     static let padding: CGFloat = 12
@@ -86,27 +86,133 @@ private final class EdgeDropShelfPresentation: ObservableObject {
     @Published var reduceMotion = false
 }
 
+/// Organic bezel-hugging liquid gloop silhouette with concave surface-tension
+/// flares at the top and bottom where it emerges from the screen edge.
+private struct EdgeGloopShape: InsettableShape {
+    let edge: EdgeDropGeometry.Edge
+    var insetAmount: CGFloat = 0
+
+    func inset(by amount: CGFloat) -> EdgeGloopShape {
+        var copy = self
+        copy.insetAmount += amount
+        return copy
+    }
+
+    static func cgPath(in rect: CGRect, edge: EdgeDropGeometry.Edge, inset: CGFloat = 0) -> CGPath {
+        let r = rect.insetBy(dx: inset, dy: inset)
+        guard r.width > 4, r.height > 8 else { return CGPath(rect: r, transform: nil) }
+        let flare = min(20, r.height * 0.22)
+        let bulge = min(30, r.width * 0.44)
+        let path = CGMutablePath()
+
+        if edge == .right {
+            // Flush along maxX (screen right edge), swelling smoothly to minX.
+            let xEdge = r.maxX
+            let xInner = r.minX
+            let topY = r.minY
+            let botY = r.maxY
+            let midY = r.midY
+
+            path.move(to: CGPoint(x: xEdge, y: topY))
+            // Top concave meniscus pulling smoothly out from the screen edge.
+            path.addCurve(
+                to: CGPoint(x: xInner + bulge, y: topY + flare),
+                control1: CGPoint(x: xEdge - bulge * 0.25, y: topY + flare * 0.92),
+                control2: CGPoint(x: xInner + bulge * 1.45, y: topY + flare * 0.96)
+            )
+            // Plump rounded liquid dome on the inner (left) side.
+            path.addCurve(
+                to: CGPoint(x: xInner, y: midY),
+                control1: CGPoint(x: xInner + bulge * 0.28, y: topY + flare * 1.08),
+                control2: CGPoint(x: xInner, y: midY - r.height * 0.24)
+            )
+            path.addCurve(
+                to: CGPoint(x: xInner + bulge, y: botY - flare),
+                control1: CGPoint(x: xInner, y: midY + r.height * 0.24),
+                control2: CGPoint(x: xInner + bulge * 0.28, y: botY - flare * 1.08)
+            )
+            // Bottom concave meniscus merging seamlessly back into the screen edge.
+            path.addCurve(
+                to: CGPoint(x: xEdge, y: botY),
+                control1: CGPoint(x: xInner + bulge * 1.45, y: botY - flare * 0.96),
+                control2: CGPoint(x: xEdge - bulge * 0.25, y: botY - flare * 0.92)
+            )
+            path.closeSubpath()
+        } else {
+            // Flush along minX (screen left edge), swelling smoothly to maxX.
+            let xEdge = r.minX
+            let xInner = r.maxX
+            let topY = r.minY
+            let botY = r.maxY
+            let midY = r.midY
+
+            path.move(to: CGPoint(x: xEdge, y: topY))
+            path.addCurve(
+                to: CGPoint(x: xInner - bulge, y: topY + flare),
+                control1: CGPoint(x: xEdge + bulge * 0.25, y: topY + flare * 0.92),
+                control2: CGPoint(x: xInner - bulge * 1.45, y: topY + flare * 0.96)
+            )
+            path.addCurve(
+                to: CGPoint(x: xInner, y: midY),
+                control1: CGPoint(x: xInner - bulge * 0.28, y: topY + flare * 1.08),
+                control2: CGPoint(x: xInner, y: midY - r.height * 0.24)
+            )
+            path.addCurve(
+                to: CGPoint(x: xInner - bulge, y: botY - flare),
+                control1: CGPoint(x: xInner, y: midY + r.height * 0.24),
+                control2: CGPoint(x: xInner - bulge * 0.28, y: botY - flare * 1.08)
+            )
+            path.addCurve(
+                to: CGPoint(x: xEdge, y: botY),
+                control1: CGPoint(x: xInner - bulge * 1.45, y: botY - flare * 0.96),
+                control2: CGPoint(x: xEdge + bulge * 0.25, y: botY - flare * 0.92)
+            )
+            path.closeSubpath()
+        }
+        return path
+    }
+
+    func path(in rect: CGRect) -> Path {
+        Path(Self.cgPath(in: rect, edge: edge, inset: insetAmount))
+    }
+}
+
+private final class MaskedGloopVisualEffectView: NSVisualEffectView {
+    var edge: EdgeDropGeometry.Edge = .right {
+        didSet { updateMask() }
+    }
+    private let maskShape = CAShapeLayer()
+
+    override func layout() {
+        super.layout()
+        updateMask()
+    }
+
+    private func updateMask() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        maskShape.frame = bounds
+        maskShape.path = EdgeGloopShape.cgPath(in: bounds, edge: edge)
+        layer?.mask = maskShape
+    }
+}
+
 private struct EdgeDropGlass: NSViewRepresentable {
     let edge: EdgeDropGeometry.Edge
-    static let radius: CGFloat = 15
 
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let glass = NSVisualEffectView()
-        glass.material = .popover
-        // The panel is transparent. Only behind-window blending frosts the
-        // desktop and other apps rather than this panel's own empty background.
+    func makeNSView(context: Context) -> MaskedGloopVisualEffectView {
+        let glass = MaskedGloopVisualEffectView()
+        glass.material = .hudWindow
+        // Behind-window blending frosts the desktop and apps beneath this transparent panel.
         glass.blendingMode = .behindWindow
         glass.state = .active
         glass.wantsLayer = true
+        glass.edge = edge
         return glass
     }
 
-    func updateNSView(_ glass: NSVisualEffectView, context: Context) {
-        glass.layer?.cornerRadius = Self.radius
-        glass.layer?.maskedCorners = edge == .left
-            ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
-            : [.layerMinXMinYCorner, .layerMinXMaxYCorner]
-        glass.layer?.masksToBounds = true
+    func updateNSView(_ glass: MaskedGloopVisualEffectView, context: Context) {
+        glass.edge = edge
+        glass.needsLayout = true
     }
 }
 
@@ -126,17 +232,12 @@ private struct EdgeDropShelfCard: View {
     private var borderward: CGFloat { left ? -1 : 1 }
     private var shellAnimation: Animation? {
         if state.reduceMotion { return nil }
-        if state.retracting { return .easeInOut(duration: 0.14) }
-        return armed ? .spring(response: 0.24, dampingFraction: 0.78) : nil
+        if state.retracting { return .easeInOut(duration: 0.16) }
+        return armed ? .spring(response: 0.34, dampingFraction: 0.66, blendDuration: 0.12) : nil
     }
 
     var body: some View {
-        let corner = EdgeDropGlass.radius
-        let silhouette = UnevenRoundedRectangle(
-            topLeadingRadius: left ? 0 : corner, bottomLeadingRadius: left ? 0 : corner,
-            bottomTrailingRadius: left ? corner : 0, topTrailingRadius: left ? corner : 0,
-            style: .circular
-        )
+        let silhouette = EdgeGloopShape(edge: state.edge)
         ZStack(alignment: anchor) {
             tab
                 .opacity(expanded ? 0 : 1)
@@ -149,23 +250,25 @@ private struct EdgeDropShelfCard: View {
             ZStack {
                 EdgeDropGlass(edge: state.edge)
                 silhouette.fill(
-                    LinearGradient(colors: [
-                        (taken ? palette.success : palette.accent).opacity(armed || taken ? 0.26 : 0),
+                    RadialGradient(colors: [
+                        (taken ? palette.success : palette.accent).opacity(armed || taken ? 0.34 : 0.12),
                         .clear
-                    ], startPoint: left ? .leading : .trailing, endPoint: left ? .trailing : .leading)
+                    ], center: left ? .leading : .trailing, startRadius: 8, endRadius: expanded ? 220 : 62)
                 )
             }
         }
         .overlay {
             silhouette.strokeBorder(
-                LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.06)],
+                LinearGradient(colors: [.white.opacity(0.42), .white.opacity(0.09)],
                                startPoint: .top, endPoint: .bottom),
-                lineWidth: 1
+                lineWidth: 1.25
             )
         }
         .clipShape(silhouette)
+        .scaleEffect(x: 1, y: armed ? 1.03 : 1, anchor: left ? .leading : .trailing)
         .opacity(state.retracting ? 0 : 1)
         .animation(shellAnimation, value: expanded)
+        .animation(shellAnimation, value: armed)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: anchor)
         .environment(\.layoutDirection, .leftToRight)
         .accessibilityElement(children: .ignore)
@@ -210,7 +313,7 @@ private struct EdgeDropShelfCard: View {
                         .scaleEffect(taken ? 1 : 0.86, anchor: left ? .trailing : .leading)
                         .opacity(taken ? 1 : 0)
                 }
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .lineLimit(1)
                 .animation(.easeOut(duration: 0.16), value: taken)
                 filePill
@@ -218,7 +321,7 @@ private struct EdgeDropShelfCard: View {
             .frame(maxWidth: .infinity, alignment: left ? .trailing : .leading)
             if !left { movingArrow }
         }
-        .padding(.horizontal, 13)
+        .padding(.horizontal, 26)
     }
 
     private var filePill: some View {
@@ -227,12 +330,12 @@ private struct EdgeDropShelfCard: View {
         } icon: {
             Image(systemName: "doc.fill").imageScale(.small)
         }
-        .font(.system(size: 10, weight: .medium))
+        .font(.system(size: 11, weight: .medium))
         .foregroundStyle(palette.textPrimary)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(palette.raisedTop.opacity(0.72), in: Capsule())
-        .modifier(BorderwardGlide(taken: taken, x: borderward * 105))
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(palette.raisedTop.opacity(0.76), in: Capsule())
+        .modifier(BorderwardGlide(taken: taken, x: borderward * 130))
     }
 
     private var movingArrow: some View {
@@ -417,8 +520,11 @@ final class EdgeDropShelfController {
             hide()
             return
         }
-        // Don't let the panel follow the pointer while it is the destination.
-        if let panel, panel.isVisible, panel.frame.contains(point) { return }
+        // Keep the sticky blob anchored with a generous magnetic retention margin while armed.
+        if let panel, panel.isVisible {
+            let retention = state.phase == .armed ? panel.frame.insetBy(dx: -24, dy: -20) : panel.frame
+            if retention.contains(point) { return }
+        }
         guard EdgeDropGeometry.isNearEdge(point, in: screen.frame, edge: edge,
                                           threshold: EdgeDropGeometry.approachDistance),
               NSPasteboard(name: .drag).canReadObject(forClasses: [NSURL.self],
