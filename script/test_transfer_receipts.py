@@ -166,7 +166,8 @@ class TransferReceiptTests(unittest.TestCase):
         opener = bin_directory / "xdg-open"
         opener.write_text("#!/bin/sh\nexit 1\n")
         opener.chmod(0o755)
-        self.env["PATH"] = str(bin_directory) + os.pathsep + os.environ.get("PATH", "")
+        # Exercise the direct opener without contacting the host's graphical session.
+        self.env["PATH"] = str(bin_directory)
         self.env["DISPLAY"] = ":0"
         ticket = uuid.uuid4().hex
         request = {"version": 1, "action": "deliver-link", "project": ticket,

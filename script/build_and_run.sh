@@ -13,14 +13,15 @@ dist="$root/dist"
 mkdir -p "$dist"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/handoff-fox-package.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-bundle="$stage/Handoff Fox.app"
-published="$dist/Handoff Fox.app"
+bundle="$stage/Fox Ferry.app"
+published="$dist/Fox Ferry.app"
 mkdir -p "$bundle/Contents/MacOS"
 if [[ "$mode" != --package ]] && pgrep -x DesktopLink >/dev/null; then
     # Relaunch only this bundle's running copy.
     for pid in $(pgrep -x DesktopLink); do
         command="$(ps -p "$pid" -o command= || true)"
-        if [[ "$command" == "$published/Contents/MacOS/DesktopLink"* ]]; then kill -TERM "$pid"; fi
+        if [[ "$command" == "$published/Contents/MacOS/DesktopLink"* ||
+              "$command" == "$dist/Handoff Fox.app/Contents/MacOS/DesktopLink"* ]]; then kill -TERM "$pid"; fi
     done
 fi
 install -m 755 "$binary" "$bundle/Contents/MacOS/DesktopLink"
@@ -51,8 +52,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>DesktopLink</string>
 <key>CFBundleIdentifier</key><string>${identifier}</string>
-<key>CFBundleName</key><string>Handoff Fox</string>
-<key>CFBundleDisplayName</key><string>Handoff Fox</string>
+<key>CFBundleName</key><string>Fox Ferry</string>
+<key>CFBundleDisplayName</key><string>Fox Ferry</string>
 <key>CFBundleShortVersionString</key><string>${version}</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundleIconFile</key><string>DesktopLink.icns</string>
@@ -65,7 +66,7 @@ PLIST
 /usr/bin/plutil -lint "$bundle/Contents/Info.plist"
 helpers="$bundle/Contents/Helpers"
 mkdir -p "$helpers"
-embedded_viewer="$helpers/Handoff Fox Desktop.app"
+embedded_viewer="$helpers/Fox Ferry Desktop.app"
 /usr/bin/ditto --norsrc --noextattr "$viewer" "$embedded_viewer"
 viewer_plist="$embedded_viewer/Contents/Info.plist"
 /usr/bin/plutil -extract CFBundleIdentifier raw "$viewer_plist" \
@@ -83,9 +84,9 @@ install -m 644 "$bundle/Contents/Resources/DesktopLink.icns" "$embedded_viewer/C
 /usr/bin/codesign --verify --deep --strict "$bundle"
 if [[ "$mode" == --package ]]; then
     # Archive the signed staging copy before File Provider can attach metadata.
-    /usr/bin/ditto -c -k --keepParent --norsrc "$bundle" "$stage/Handoff Fox.zip"
-    mv -f "$stage/Handoff Fox.zip" "$dist/Handoff Fox.zip"
-    printf '%s\n' "$dist/Handoff Fox.zip"
+    /usr/bin/ditto -c -k --keepParent --norsrc "$bundle" "$stage/Fox Ferry.zip"
+    mv -f "$stage/Fox Ferry.zip" "$dist/Fox Ferry.zip"
+    printf '%s\n' "$dist/Fox Ferry.zip"
     exit 0
 fi
 if [[ -d "$published" ]]; then mv "$published" "$stage/previous.app"; fi
@@ -95,24 +96,25 @@ if ! mv "$bundle" "$published"; then
 fi
 bundle="$published"
 if [[ "$mode" == --install ]]; then
-    installed="$HOME/Applications/Handoff Fox.app"
+    installed="$HOME/Applications/Fox Ferry.app"
     agent="$HOME/Library/LaunchAgents/$identifier.plist"
     domain="gui/$(id -u)"
     mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents"
     install_stage="$(mktemp -d "$HOME/Applications/.handoff-fox-install.XXXXXX")"
     trap 'rm -rf "$stage" "$install_stage"' EXIT
-    /usr/bin/ditto --norsrc --noextattr "$bundle" "$install_stage/Handoff Fox.app"
-    /usr/bin/codesign --verify --deep --strict "$install_stage/Handoff Fox.app"
-    # Earlier versions installed as Desktop Link.app, with the viewer as a
-    # separate Handoff Fox Gliff.app. Both are replaced by this one bundle.
+    /usr/bin/ditto --norsrc --noextattr "$bundle" "$install_stage/Fox Ferry.app"
+    /usr/bin/codesign --verify --deep --strict "$install_stage/Fox Ferry.app"
+    # Older versions used two other names for the main app.
     legacy_app="$HOME/Applications/Desktop Link.app"
+    old_fox="$HOME/Applications/Handoff Fox.app"
     for pid in $(pgrep -x DesktopLink || true); do
         command="$(ps -p "$pid" -o command= || true)"
         if [[ "$command" == "$installed/Contents/MacOS/DesktopLink"* ||
+              "$command" == "$old_fox/Contents/MacOS/DesktopLink"* ||
               "$command" == "$legacy_app/Contents/MacOS/DesktopLink"* ]]; then kill -TERM "$pid"; fi
     done
     if [[ -d "$installed" ]]; then mv "$installed" "$install_stage/previous.app"; fi
-    if ! mv "$install_stage/Handoff Fox.app" "$installed"; then
+    if ! mv "$install_stage/Fox Ferry.app" "$installed"; then
         if [[ -d "$install_stage/previous.app" ]]; then mv "$install_stage/previous.app" "$installed"; fi
         exit 1
     fi
@@ -135,6 +137,13 @@ if [[ "$mode" == --install ]]; then
     /bin/launchctl bootstrap "$domain" "$agent"
     # Remove the legacy bundles only once the login item names the new one,
     # so a failure above never leaves it pointing at a deleted app.
+    if [[ -d "$old_fox" ]] && [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$old_fox/Contents/Info.plist" 2>/dev/null)" == "$identifier" ]]; then
+        # Keep a recoverable copy outside Applications, without a second launchable app.
+        backup_root="$HOME/Library/Application Support/Handoff Fox/Backups"
+        mkdir -p "$backup_root"
+        backup="$(mktemp -d "$backup_root/app-upgrade.XXXXXX")"
+        mv "$old_fox" "$backup/Handoff Fox.app.bak"
+    fi
     if [[ -d "$legacy_app" ]]; then rm -rf "$legacy_app"; fi
     bash "$root/script/install_mac_gliff.sh" --remove-legacy || true
     exit 0

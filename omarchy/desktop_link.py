@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 UNIT = os.environ.get("HANDOFF_FOX_INPUT_UNIT", "citadel-waynergy.service")
 
@@ -65,7 +66,7 @@ def read_activity():
 def control(verb):
     result = command("systemctl", "--user", verb, "--", UNIT)
     if result.returncode:
-        return f"Could not {verb} the Waynergy service."
+        return f"Could not {verb} keyboard and mouse sharing."
     return None
 
 
@@ -86,7 +87,7 @@ def open_shortcut(target):
         else:
             args = ("xdg-terminal-exec", herdr)
     else:
-        raise ValueError("Unknown Desktop Link shortcut")
+        raise ValueError("Unknown Fox Ferry shortcut")
     if shutil.which("systemd-run"):
         result = command("systemd-run", "--user", "--quiet", "--collect", "--property=Type=exec",
                          "--property=ExitType=cgroup", "--", *args)
@@ -169,7 +170,7 @@ def open_panel(start_hidden, show_handoff=False):
 
     def activate(application):
         if application.get_windows():
-            window = next(window for window in application.get_windows() if window.get_title() == "Handoff Fox")
+            window = next(window for window in application.get_windows() if window.get_title() == "Fox Ferry")
             if window.get_visible():
                 window.hide()
             else:
@@ -179,7 +180,7 @@ def open_panel(start_hidden, show_handoff=False):
         application.hold()
         executor = ThreadPoolExecutor(max_workers=2)
         state = {"status": None, "busy": False, "loading": False, "attention": "", "title": "Checking link"}
-        window = Gtk.ApplicationWindow(application=application, title="Handoff Fox", hide_on_close=True)
+        window = Gtk.ApplicationWindow(application=application, title="Fox Ferry", hide_on_close=True)
         window.set_resizable(False)
         window.add_css_class("desktop-link")
         style = Gtk.CssProvider()
@@ -198,6 +199,7 @@ def open_panel(start_hidden, show_handoff=False):
             window.desktop-link .fox-heading { font-weight: 700; font-size: 16px; }
             window.desktop-link .fox-status { font-size: 11px; color: #d5c6e8; }
             window.desktop-link .fox-status.connected { color: #b7ebd3; }
+            window.desktop-link .fox-status.paused { color: #ffc29b; }
             window.desktop-link .fox-emblem {
                 min-width: 44px; min-height: 44px; background-color: #2e1f3b;
                 border: 1px solid rgba(250,164,102,.24); border-radius: 12px;
@@ -313,7 +315,7 @@ def open_panel(start_hidden, show_handoff=False):
             getattr(card, f"set_margin_{edge}")(13)
         handoff_button = Gtk.Button(label="Send to Mac…")
         handoff_button.add_css_class("fox-primary")
-        handoff_button.set_tooltip_text("Handoff · Ctrl + Alt + J")
+        handoff_button.set_tooltip_text("Send a file or link to Mac")
         handoff_button.connect("clicked", lambda _: present_handoff())
         card.append(handoff_button)
         transfer_row = Gtk.Box(spacing=6, visible=False)
@@ -322,21 +324,27 @@ def open_panel(start_hidden, show_handoff=False):
         transfer_row.append(drop_feedback)
         transfer_row.append(retry_file)
         card.append(transfer_row)
-        transfer = {"ticket": None, "queueing": False, "checking": False, "retry": None}
+        transfer = {"ticket": None, "queueing": False, "checking": False, "retry": None, "attempts": 0}
 
-        def show_drop_feedback(message, retry_path=None):
+        def show_drop_feedback(message, retry_path=None, check_ticket=False):
             transfer["retry"] = retry_path
             drop_feedback.set_label(message)
-            retry_file.set_visible(retry_path is not None)
             if retry_path is not None:
+                retry_file.set_label("Retry")
+                retry_file.set_visible(True)
+                drop_feedback.add_css_class("fox-transfer-error")
+            elif check_ticket:
+                retry_file.set_label("Check again")
+                retry_file.set_visible(True)
                 drop_feedback.add_css_class("fox-transfer-error")
             else:
+                retry_file.set_visible(False)
                 drop_feedback.remove_css_class("fox-transfer-error")
             transfer_row.set_visible(True)
             return False
 
         def queued(ticket, error, retry_path):
-            transfer.update(ticket=ticket, queueing=False)
+            transfer.update(ticket=ticket, queueing=False, attempts=0)
             return show_drop_feedback(error if ticket is None else "Queued for Mac", retry_path)
 
         def queue_file(path):
@@ -382,17 +390,20 @@ def open_panel(start_hidden, show_handoff=False):
             if ticket != transfer["ticket"]:
                 return False
             if result == "delivered":
-                transfer["ticket"] = None
+                transfer.update(ticket=None, attempts=0)
                 show_drop_feedback("Delivered to Mac")
                 celebrate()
-            elif result == "unknown":
-                transfer["ticket"] = None
-                show_drop_feedback("Delivery to Mac is unconfirmed.")
+            elif result == "unknown" or result is None:
+                transfer["attempts"] += 1
+                if transfer["attempts"] >= 5:
+                    show_drop_feedback("Delivery unconfirmed", check_ticket=True)
+            else:
+                transfer["attempts"] = 0
             return False
 
-        def check_delivery(*_):
+        def check_delivery(*_, force=False):
             ticket = transfer["ticket"]
-            if not ticket or transfer["checking"] or not window.get_mapped():
+            if not ticket or transfer["checking"] or (not force and (not window.get_mapped() or transfer["attempts"] >= 5)):
                 return
             transfer["checking"] = True
 
@@ -405,7 +416,15 @@ def open_panel(start_hidden, show_handoff=False):
 
             executor.submit(check)
 
-        retry_file.connect("clicked", lambda _: transfer["retry"] and queue_file(transfer["retry"]))
+        def retry_or_check(_):
+            if transfer["retry"]:
+                queue_file(transfer["retry"])
+            elif transfer["ticket"]:
+                transfer["attempts"] = 0
+                show_drop_feedback("Checking delivery…")
+                check_delivery(force=True)
+
+        retry_file.connect("clicked", retry_or_check)
         drop_target = Gtk.DropTarget.new(Gdk.FileList.__gtype__, Gdk.DragAction.COPY)
         drop_target.connect("enter", drop_entered)
         drop_target.connect("leave", lambda *_: drop_ended())
@@ -456,7 +475,7 @@ def open_panel(start_hidden, show_handoff=False):
             if palette is not None:
                 palette.present()
                 return
-            palette = Gtk.ApplicationWindow(application=application, title="Handoff",
+            palette = Gtk.ApplicationWindow(application=application, title="Send to Mac · Fox Ferry",
                                             default_width=350, hide_on_close=True)
             palette.set_resizable(False)
             panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
@@ -520,9 +539,41 @@ def open_panel(start_hidden, show_handoff=False):
             link_row.append(link)
             send_link = Gtk.Button(label="Open link on Mac")
 
+            link_pending = False
+
+            def update_link_button(*_):
+                send_link.set_sensitive(bool(link.get_text().strip()) and not link_pending)
+
+            def finish_link(address, error):
+                nonlocal link_pending
+                link_pending = False
+                if error is None and link.get_text().strip() == address:
+                    link.set_text("")
+                feedback.set_label(error or "Link queued for your Mac.")
+                update_link_button()
+                return False
+
             def forward_link(_button):
+                nonlocal link_pending
+                if not send_link.get_sensitive():
+                    return
+                link_pending = True
+                update_link_button()
                 address = link.get_text().strip()
-                run_action(lambda: peer_call("--queue", "link", address), "Link queued for your Mac.")
+
+                def queue_link():
+                    try:
+                        peer_call("--queue", "link", address)
+                    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+                        GLib.idle_add(finish_link, address, str(error))
+                    else:
+                        GLib.idle_add(finish_link, address, None)
+
+                executor.submit(queue_link)
+
+            link.update_property([Gtk.AccessibleProperty.LABEL], ["Link to open on Mac"])
+            link.connect("changed", update_link_button)
+            update_link_button()
 
             send_link.connect("clicked", forward_link)
             link.connect("activate", forward_link)
@@ -634,9 +685,9 @@ def open_panel(start_hidden, show_handoff=False):
         def tray_property(_connection, _sender, _path, _interface, prop):
             properties = {
                 "Category": ("s", "ApplicationStatus"), "Id": ("s", "desktop-link"),
-                "Title": ("s", "Handoff Fox"), "Status": ("s", "Active"),
+                "Title": ("s", "Fox Ferry"), "Status": ("s", "Active"),
                 "IconName": ("s", ""), "IconPixmap": ("a(iiay)", icon), "ItemIsMenu": ("b", False),
-                "ToolTip": ("(sa(iiay)ss)", ("", [], "Handoff Fox",
+                "ToolTip": ("(sa(iiay)ss)", ("", [], "Fox Ferry",
                             " · ".join(filter(None, (state["title"], state["attention"]))))),
             }
             return GLib.Variant(*properties[prop])
@@ -678,8 +729,13 @@ def open_panel(start_hidden, show_handoff=False):
                     notify_tray("NewToolTip")
                 if connected:
                     status.add_css_class("connected")
+                    status.remove_css_class("paused")
+                elif not value["active"]:
+                    status.remove_css_class("connected")
+                    status.add_css_class("paused")
                 else:
                     status.remove_css_class("connected")
+                    status.remove_css_class("paused")
                 if (just_connected(previous["connected"] if previous else None, connected)
                         and Gtk.Settings.get_default().get_property("gtk-enable-animations")):
                     redraw(2)
@@ -731,8 +787,8 @@ def open_panel(start_hidden, show_handoff=False):
             notice.set_visible(bool(attention))
             return False
 
-        def load_activity(*_):
-            if state["loading"]:
+        def load_activity(*_, force=False):
+            if state["loading"] or (not force and not window.get_mapped()):
                 return True
             state["loading"] = True
 
@@ -746,21 +802,28 @@ def open_panel(start_hidden, show_handoff=False):
             executor.submit(task)
             return True
 
+        poll = {"last_hidden": 0.0}
+
         def tick():
-            update()
-            check_delivery()
+            now = time.monotonic()
+            if window.get_mapped():
+                update()
+                check_delivery()
+            elif now - poll["last_hidden"] >= 30.0:
+                poll["last_hidden"] = now
+                update()
             return True
 
         action.connect("clicked", lambda _: state["status"] and update("stop" if state["status"]["active"] else "start"))
-        window.connect("map", load_activity)
-        window.connect("map", check_delivery)
+        window.connect("map", lambda *_: (update(), load_activity(force=True), check_delivery()))
+        app.connect("shutdown", lambda *_: executor.shutdown(wait=False))
         GLib.timeout_add_seconds(4, tick)
         GLib.timeout_add_seconds(120, load_activity)
         update()
-        load_activity()
         if show_handoff:
             present_handoff()
         elif not start_hidden:
+            load_activity(force=True)
             window.present()
 
     app.connect("activate", activate)

@@ -1,4 +1,4 @@
-# Handoff Fox contributor instructions
+# Fox Ferry contributor instructions
 
 ## Choose the right surface
 

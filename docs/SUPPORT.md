@@ -10,7 +10,7 @@ A cell becomes verified only when a run is recorded and the setup is named. "It 
 
 ## Actions
 
-| Action | Omarchy with Hyprland and Gliff | Another Hyprland distro | Headless SSH host | Mac side |
+| Action | Omarchy with Hyprland desktop sharing | Another Hyprland distro | Headless SSH host | Mac side |
 | --- | --- | --- | --- | --- |
 | Pair: network, host trust, key sign-in, receiver install | verified [3][7] | untested | verified [8] | verified [3][7] |
 | Open Desktop, Mirror | verified [1][7] | untested [9] | unsupported by design | verified [1] |
@@ -33,7 +33,7 @@ A cell becomes verified only when a run is recorded and the setup is named. "It 
 | Fetch a public page for research tools | untested | untested | untested | untested |
 | Tray card and quick panel | verified [5][7] | untested | unsupported by design | verified [5] |
 | List running agent sessions | untested | untested | untested | untested |
-| Report how Gliff would install | untested | untested | untested | untested |
+| Show desktop sharing setup instructions | untested | untested | untested | untested |
 | Add a build preset from the Mac | untested | untested | untested | untested |
 | Trust a new host key in the app | untested | untested | untested | untested |
 
@@ -57,7 +57,7 @@ Links, saved-project shortcuts, job cancellation, and the research fetch are imp
 - [4] [DEVELOPMENT.md, Preview verification](DEVELOPMENT.md#preview-verification) — Disposable clipboard and file fixtures passed both clipboard directions and checksum verification for file delivery.
 - [5] [DEVELOPMENT.md, Preview verification](DEVELOPMENT.md#preview-verification) — The Mac shortcut and the Citadel tray opened their quick panels.
 - [6] [DEVELOPMENT.md, Preview verification](DEVELOPMENT.md#preview-verification) — Isolated jobs returned exit status, logs, and a verified artifact across new SSH sessions. The supervisor-loss regression verifies cleanup and project unlock. An interrupted acknowledgment test kept one copy of a transferred file across an app restart.
-- [7] [SETUP.md, Tested Linux setups](SETUP.md#tested-linux-setups) — Omarchy with Hyprland and Gliff: pairing, Mirror and Private Screen over Tailscale, reconnect after interrupting SSH, and the GTK tray.
+- [7] [SETUP.md, Tested Linux setups](SETUP.md#tested-linux-setups) — Omarchy with Hyprland desktop sharing: pairing, Mirror and Private Screen over Tailscale, reconnect after interrupting SSH, and the GTK tray.
 - [8] [SETUP.md, Tested Linux setups](SETUP.md#tested-linux-setups) — Debian 13 without a desktop: fresh SSH receiver installation and job listing.
 - [9] [SETUP.md, Tested Linux setups](SETUP.md#tested-linux-setups) — Keyboard and clipboard support depend on the desktop session and input pairing. First-time onboarding on a clean Mac and desktop control on a second Hyprland distro remain to be verified.
 - [10] [DEVELOPMENT.md, Preview verification](DEVELOPMENT.md#preview-verification) — Developer ID and notarization are pending for a public Mac installer.

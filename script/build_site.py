@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Handoff Fox documentation site from the repository's own Markdown.
+"""Build the Fox Ferry documentation site from the repository's own Markdown.
 
 No documentation prose is copied into this script. The landing page is assembled
 at build time from README.md, VISION.md, docs/SETUP.md, and docs/SUPPORT.md, and
@@ -40,7 +40,7 @@ PAGES = (
     ("dependencies/licenses/README.md", "third-party-notices.html", "Third-party notices"),
 )
 
-ASSET_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif")
+ASSET_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif", ".mp4")
 
 FENCE_RE = re.compile(r"^\s*(```|~~~)\s*([\w+-]*)\s*$")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
@@ -555,6 +555,7 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 2.4rem 0; }
 img { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); }
 figure { margin: 1.4rem 0; }
 figure img { display: block; }
+.launch-film video { display: block; width: 100%; height: auto; }
 figcaption { color: var(--text-3); font-size: 0.85rem; margin-top: 0.45rem; }
 .hero .lead { font-size: 1.15rem; color: var(--text-2); }
 .hint { color: var(--text-3); font-size: 0.86rem; }
@@ -644,9 +645,9 @@ class Site:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape_text(title)} · Handoff Fox</title>
+<title>{escape_text(title)} · Fox Ferry</title>
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="Handoff Fox documentation, built from the repository's own Markdown.">
+<meta name="description" content="Fox Ferry documentation, built from the repository's own Markdown.">
 <style>
 {CSS}
 </style>
@@ -654,7 +655,7 @@ class Site:
 <body>
 <div class="layout">
 <nav class="sidebar" aria-label="Documentation">
-<a class="brand" href="index.html"{home}>Handoff Fox<small>Documentation</small></a>
+<a class="brand" href="index.html"{home}>Fox Ferry<small>Documentation</small></a>
 <ul>
 {"".join(items)}
 </ul>
@@ -694,8 +695,17 @@ Source, issues, and releases live on <a href="{REPOSITORY}">GitHub</a>.</p>
         support_markdown = self.markdown(support.source)
 
         hero = [readme_markdown.render(readme_paragraphs[0]), readme_markdown.render(readme_paragraphs[1])]
-        figures = [p for p in readme_paragraphs[2:] if any(line.lstrip().startswith("![") for line in p)]
-        hero.extend(readme_markdown.render(figure) for figure in figures)
+        film = self.href(readme.source, "docs/media/fox-ferry-launch.mp4")
+        poster = self.href(readme.source, "docs/media/fox-ferry-poster.jpg")
+        hero.append(
+            '<figure class="launch-film">'
+            f'<video controls playsinline preload="none" width="1280" height="720" poster="{poster}" '
+            f'aria-label="Fox Ferry launch film" aria-describedby="film-summary" src="{film}">'
+            f'<a href="{film}">Watch the launch film</a></video>'
+            '<figcaption id="film-summary">A printed file folds into a paper ferry on the Mac landing. '
+            'It crosses to Linux, unfolds, and receives a delivery stamp. '
+            '11 seconds with sound. All actions are also shown on screen.</figcaption></figure>'
+        )
         hero.append(vision_markdown.render(vision_paragraphs[0]))
 
         setup_sections = sections(setup.text)
@@ -710,11 +720,11 @@ Source, issues, and releases live on <a href="{REPOSITORY}">GitHub</a>.</p>
         parts = [
             '<article class="doc landing">',
             '<div class="hero">',
-            '<h1>Handoff Fox</h1>',
+            '<h1>Fox Ferry</h1>',
             *hero,
             "</div>",
             '<ul class="actions">',
-            f'<li><a class="primary" href="{self.dest[setup.source]}">Set up Handoff Fox</a></li>',
+            f'<li><a class="primary" href="{self.dest[setup.source]}">Set up Fox Ferry</a></li>',
             f'<li><a href="{self.dest[support.source]}">Support matrix</a></li>',
             f'<li><a href="{self.dest[vision.source]}">Vision</a></li>',
             f'<li><a href="{self.dest["docs/ROADMAP.md"]}">Roadmap</a></li>',
@@ -767,7 +777,7 @@ Source, issues, and releases live on <a href="{REPOSITORY}">GitHub</a>.</p>
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Build the Handoff Fox documentation site.")
+    parser = argparse.ArgumentParser(description="Build the Fox Ferry documentation site.")
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="output directory (default: site)")
     options = parser.parse_args(argv)
     site = Site()

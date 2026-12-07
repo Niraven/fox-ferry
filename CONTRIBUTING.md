@@ -1,6 +1,6 @@
-# Contributing to Handoff Fox
+# Contributing to Fox Ferry
 
-Handoff Fox has two halves that fail differently. The Mac app is SwiftUI and AppKit. The Linux side is a Python receiver, a GTK tray, and a few installer scripts. Most changes touch one half, and a few change what both sides agree on: the receiver protocol in [docs/PROTOCOL.md](docs/PROTOCOL.md), pairing, transfers, and jobs. Those need both check suites.
+Fox Ferry has two halves that fail differently. The Mac app is SwiftUI and AppKit. The Linux side is a Python receiver, a GTK tray, and a few installer scripts. Most changes touch one half, and a few change what both sides agree on: the receiver protocol in [docs/PROTOCOL.md](docs/PROTOCOL.md), pairing, transfers, and jobs. Those need both check suites.
 
 ## Repository layout
 

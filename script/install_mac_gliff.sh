@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Gliff viewer ships inside Handoff Fox.app (Contents/Helpers/Handoff Fox
+# The Gliff viewer ships inside Fox Ferry.app (Contents/Helpers/Fox Ferry
 # Desktop.app), built by script/build_mac_gliff.sh. This script only checks
 # upstream releases and removes the standalone copy older versions installed.
 set -euo pipefail
@@ -16,7 +16,7 @@ case "$mode" in
         if [[ -d "$legacy" ]]; then
             /usr/bin/pkill -f "$legacy/Contents/MacOS/" || true
             rm -rf "$legacy"
-            printf 'Removed the standalone viewer. Handoff Fox opens its built-in viewer.\n'
+            printf 'Removed the standalone viewer. Fox Ferry opens its built-in viewer.\n'
         fi
         ;;
     *)

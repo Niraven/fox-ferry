@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run isolated Handoff Fox job lifecycle regressions with unittest."""
+"""Run isolated Fox Ferry job lifecycle regressions with unittest."""
 
 import base64
 from concurrent.futures import ThreadPoolExecutor

@@ -54,7 +54,7 @@ final class RemoteDesktop: ObservableObject {
             }.value
             guard let shim = Bundle.main.resourceURL?.appendingPathComponent("gliff-ssh"),
                   FileManager.default.isExecutableFile(atPath: shim.appendingPathComponent("ssh").path)
-            else { throw PeerClient.Failure(reason: "The Handoff Fox viewer launcher is missing.") }
+            else { throw PeerClient.Failure(reason: "The Fox Ferry viewer launcher is missing.") }
 
             let profile = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Application Support/Handoff Fox/Gliff", isDirectory: true)
@@ -62,7 +62,7 @@ final class RemoteDesktop: ObservableObject {
                                                     attributes: [.posixPermissions: 0o700])
             let config = NSWorkspace.OpenConfiguration()
             config.createsNewApplicationInstance = true
-            let title = "Handoff Fox — \(display.rawValue)" + (actualSize ? " · Actual Size" : "")
+            let title = "Fox Ferry — \(display.rawValue)" + (actualSize ? " · Actual Size" : "")
             var arguments = ["--window-title", title, "--no-clipboard", "--no-audio"]
             if actualSize { arguments.append("--actual-size") }
             switch display {
@@ -153,9 +153,9 @@ final class RemoteDesktop: ObservableObject {
 
     nonisolated private static func verifiedViewer() throws -> URL {
         let app = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Helpers/Handoff Fox Desktop.app", isDirectory: true)
+            .appendingPathComponent("Contents/Helpers/Fox Ferry Desktop.app", isDirectory: true)
         guard Bundle(url: app)?.bundleIdentifier == "io.github.niraven.handofffox.viewer" else {
-            throw PeerClient.Failure(reason: "The desktop viewer is missing. Reinstall Handoff Fox to restore it.")
+            throw PeerClient.Failure(reason: "The desktop viewer is missing. Reinstall Fox Ferry to restore it.")
         }
         var code: SecStaticCode?
         var requirement: SecRequirement?
@@ -164,7 +164,7 @@ final class RemoteDesktop: ObservableObject {
               SecRequirementCreateWithString(policy as CFString, [], &requirement) == errSecSuccess,
               let code, let requirement,
               SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode), requirement) == errSecSuccess else {
-            throw PeerClient.Failure(reason: "The bundled desktop viewer failed its integrity check. Reinstall Handoff Fox.")
+            throw PeerClient.Failure(reason: "The bundled desktop viewer failed its integrity check. Reinstall Fox Ferry.")
         }
         return app
     }

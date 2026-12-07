@@ -18,7 +18,7 @@ struct TransferInboxChecks {
         let beta = "beta"
 
         let original = root.appendingPathComponent("note.txt")
-        let contents = Data("Handoff Fox transfer fixture".utf8)
+        let contents = Data("Fox Ferry transfer fixture".utf8)
         let digest = SHA256.hash(data: contents).map { String(format: "%02x", $0) }.joined()
         try contents.write(to: original)
         let snapshot = root.appendingPathComponent("snapshot")

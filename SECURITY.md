@@ -1,6 +1,6 @@
 # Security policy
 
-Handoff Fox runs with the authority of the Linux account it is paired with. The Mac asks, and the Linux receiver acts as that user with that user's files, environment, and permissions. There is no separate daemon account, no setuid step, and no privilege escalation: whatever the paired Linux account can do, the receiver can do too. This page states the boundaries that exist today so you can judge the risk before you pair a machine.
+Fox Ferry runs with the authority of the Linux account it is paired with. The Mac asks, and the Linux receiver acts as that user with that user's files, environment, and permissions. There is no separate daemon account, no setuid step, and no privilege escalation: whatever the paired Linux account can do, the receiver can do too. This page states the boundaries that exist today so you can judge the risk before you pair a machine.
 
 ## Supported versions
 
@@ -92,4 +92,4 @@ Out of scope: bugs in the upstream Gliff viewer, mac-gliff, or Waynergy componen
 
 ## No warranty
 
-Handoff Fox is released under the [MIT license](LICENSE), without warranty. That license is the whole of the legal agreement. This page explains what the code does today; it is not a claim that the preview is ready for machines you cannot afford to lose.
+Fox Ferry is released under the [MIT license](LICENSE), without warranty. That license is the whole of the legal agreement. This page explains what the code does today; it is not a claim that the preview is ready for machines you cannot afford to lose.

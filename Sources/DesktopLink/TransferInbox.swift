@@ -104,7 +104,7 @@ final class HandoffInbox: ObservableObject {
                 var recovered = record
                 if recovered.status == .sending {
                     recovered.status = .retry
-                    recovered.error = "Handoff Fox restarted while this transfer was in progress."
+                    recovered.error = "Fox Ferry restarted while this transfer was in progress."
                 }
                 return recovered
             }
@@ -128,6 +128,7 @@ final class HandoffInbox: ObservableObject {
 
         loop = Task { [weak self] in
             while !Task.isCancelled {
+                let started = ContinuousClock.now
                 do {
                     let response = try await self?.request(PeerRequest(action: "pending"), on: address)
                     guard !Task.isCancelled, let self else { return }
@@ -142,6 +143,11 @@ final class HandoffInbox: ObservableObject {
                         try await Task.sleep(for: .seconds(3))
                     } else if !items.isEmpty {
                         try await Task.sleep(for: .milliseconds(200))
+                    } else {
+                        let elapsed = ContinuousClock.now - started
+                        if elapsed < .seconds(3) {
+                            try await Task.sleep(for: .seconds(3) - elapsed)
+                        }
                     }
                 } catch {
                     if Task.isCancelled { return }
@@ -409,7 +415,7 @@ final class HandoffInbox: ObservableObject {
         case "link":
             guard url != nil else { throw failure("The queued link is not a valid browser URL.") }
         default:
-            throw failure("Update Handoff Fox to receive this kind of transfer.")
+            throw failure("Update Fox Ferry to receive this kind of transfer.")
         }
         var delivered = record
         delivered.finish(path: nil)

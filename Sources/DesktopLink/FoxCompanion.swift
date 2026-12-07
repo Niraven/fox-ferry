@@ -117,11 +117,12 @@ struct FoxTransferFeedback: View {
     var body: some View {
         if let record = inbox.latestOutgoingFile(to: address) {
             HStack(alignment: .center, spacing: 8) {
-                if record.status == .queued || record.status == .sending {
-                    ProgressView().controlSize(.small)
+                if record.status == .sending {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
                 } else {
                     Image(systemName: symbol(for: record.status))
-                        .foregroundStyle(record.status == .retry ? palette.warning : palette.success)
+                        .foregroundStyle(record.status == .queued ? palette.textSecondary :
+                                            record.status == .retry ? palette.warning : palette.success)
                         .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -129,13 +130,25 @@ struct FoxTransferFeedback: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    Text(record.status == .delivered ? "Delivered to \(record.destination)"
-                                                     : (record.error ?? record.status.label))
-                        .font(.system(size: 10))
-                        .foregroundStyle(record.status == .retry ? palette.warning : palette.textTertiary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(record.status == .delivered ? "Delivered to \(device)" : record.status.label)
+                        .font(.caption)
+                        .foregroundStyle(record.status == .retry ? palette.warning : palette.textSecondary)
+                    if record.status == .delivered, let path = record.path {
+                        Text(path)
+                            .font(.caption)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .help(path)
+                    } else if let error = record.error {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(palette.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
                 if record.status == .queued || record.status == .retry {
                     Button("Retry") { Task { await inbox.retry(record) } }
@@ -145,6 +158,8 @@ struct FoxTransferFeedback: View {
                 } else if record.status == .delivered {
                     Button("Show") { Task { await inbox.reveal(record) } }
                         .buttonStyle(FoxSecondaryButtonStyle(compact: true))
+                        .accessibilityLabel("Show \(record.title) on \(device)")
+                        .help("Show the received file on \(device)")
                 }
             }
             .padding(8)

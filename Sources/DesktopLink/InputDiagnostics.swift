@@ -31,12 +31,12 @@ enum InputDiagnostic: Equatable, Sendable {
         case .connected: "Mouse and keyboard sharing is ready."
         case .paused: "Resume mouse and keyboard sharing when you're ready."
         case .tailscaleOff: "Connect this Mac from the Tailscale menu."
-        case .tailscaleStarting: "Handoff Fox will check again as the route comes back."
+        case .tailscaleStarting: "Fox Ferry will check again as the route comes back."
         case .tailscaleSignIn: "Open Tailscale on this Mac to sign in."
         case .tailscaleApproval: "Check this Mac's approval in Tailscale."
         case .sshUnavailable: "Check that Linux is awake and connected, then use Check connection for SSH details."
         case .inputUnavailable: "SSH is ready. Set up mouse and keyboard sharing on the Mac."
-        case .reconnecting: "SSH is ready. Handoff Fox is waiting for Linux input sharing."
+        case .reconnecting: "SSH is ready. Fox Ferry is waiting for Linux input sharing."
         }
     }
 }

@@ -1,4 +1,4 @@
-name: Verify Handoff Fox
+name: Verify Fox Ferry
 
 on:
   push:

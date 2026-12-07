@@ -1,10 +1,10 @@
-# Build and try Handoff Fox
+# Build and try Fox Ferry
 
 ## What you need
 
 - An Apple Silicon Mac, Xcode Command Line Tools, and Homebrew. The current app targets macOS 14 or later. The preview was built and run on one Apple Silicon Mac.
 - A Linux account accessible with an OpenSSH key and Python 3.9 or later. A saved SSH alias can specify a port, identity, or jump host.
-- **Open Desktop** includes its Mac viewer. On Linux, set up desktop sharing by installing the upstream Gliff server and signing in to Hyprland. Omarchy is the tested desktop. [Linux desktop sharing setup](https://github.com/omacom/gliff)
+- **Open Desktop** includes its Mac viewer. On Linux, set up desktop sharing by installing the Linux desktop-sharing server and signing in to Hyprland. Omarchy is the tested desktop. [Linux desktop sharing setup](https://github.com/omacom/gliff)
 - For the optional Linux tray, GTK 4.12 or later and PyGObject. A StatusNotifier tray host displays the icon. The launcher also opens the card directly. [GTK version reference](https://docs.gtk.org/gtk4/method.CssProvider.load_from_string.html)
 
 ## Build the Mac app from `main`
@@ -16,35 +16,50 @@ cd handoff-fox
 ./script/build_and_run.sh --install
 ```
 
-Have `rustup` and `cargo` on your PATH. The upstream viewer source pins its Rust toolchain. The build verifies the pinned source checksum and packages the viewer with Handoff Fox. The fox uses the existing macOS SSH configuration and registers a user login item.
+Upgrading from Handoff Fox? Run the same install command. Fox Ferry keeps your paired devices, transfer history and receive folders.
+
+The build uses `rustup` and `cargo` from your PATH. It verifies the desktop viewer’s pinned source checksum and packages the viewer with Fox Ferry. The fox uses the existing macOS SSH configuration and registers a user login item.
 
 The preview is for local builds. `./script/build_and_run.sh --package` creates an ad-hoc signed test ZIP for local verification. Developer ID signing and notarization are needed for the planned public Mac installer. [Apple’s signing guidance](https://developer.apple.com/developer-id/)
 
 ## Pair and open Linux
 
-1. Click the fox and choose **Pair Linux**. If you already paired a device, open **Send & projects** and click **+**.
-2. Enter an SSH alias or `user@hostname`. If the host is new, compare the fingerprint shown by OpenSSH against the one on Linux before accepting it in Terminal.
-3. Click **Pair**. Fox installs its receiver under `~/.local/bin` for that Linux account if the receiver is missing.
-4. Click **Open Desktop** to mirror the Linux display. **Desktop options** offers a private virtual screen in the same Linux login. **Actual Size** uses one Mac display pixel per stream pixel, clipping the edges if the viewer window is too small. Switching between Fit and Actual Size reopens the viewer and can replace a private virtual screen. The fox remembers the display mode and scale for each device. Press **Shift + Escape** to return viewer input to the Mac.
-5. Open **Check connection** for the SSH trust, sign-in, receiver, desktop, clipboard, and input status. Check the SSH fingerprint on the Linux device before accepting it.
+1. Click the fox in the Mac menu bar. Enter the SSH alias or `user@hostname` you use to sign in to Linux, then choose **Pair Linux**. To add another computer later, open **All controls** and choose **+**.
+2. If Fox Ferry asks you to trust a new host, compare the fingerprint with the host key on the Linux computer. Choose **Trust and pair** once they match. Fox Ferry installs its receiver under `~/.local/bin` for that Linux account.
+3. Choose **Send file…** for a first transfer, or **Open Desktop** if you have set up Linux desktop sharing. If an action is unavailable, open **All controls** and choose **Check connection** to see which part of the connection needs attention.
 
 If you already installed the receiver with an earlier preview, run `./script/install_peer.sh` on Linux from the same checkout to update it. If you use the Linux tray, update it with `./script/install_omarchy.sh` and reopen it.
 
-An open desktop retries after a lost connection. Close the window to end the session and its retries.
+## Send your first file
+
+1. In the Mac fox menu, check the Linux device and destination. The menu next to **Send file…** lets you change the destination.
+2. Choose **Send file…** and pick a small file. The file chooser shows the device, destination volume, and 128 MiB limit. Choose **Send** to confirm. You can also drop a file onto the fox in Quick Actions.
+3. Open **All controls** and expand **Transfer inbox**. With the current receiver, a delivered file has a confirmed destination on Linux. If the connection drops, reconnect and choose **Retry** on the same entry.
+
+File delivery works on a Linux machine without a graphical desktop.
+
+## Open the Linux desktop
+
+Sign in to Hyprland on Linux and install the desktop-sharing server. If setup is incomplete, **All controls** shows the setup guide or an installation command when available. [Linux server installation](https://github.com/omacom/gliff)
+
+Choose **Open Desktop** to mirror the Linux display. For a separate virtual screen in the same Linux login, choose **Private Screen** in **Desktop options**. Press **Shift + Escape** to return input to the Mac.
+
+**Actual Size** maps each streamed pixel to one Mac display pixel and can clip the edges. Changing between **Fit** and **Actual Size** reopens the viewer and can replace a private virtual screen. Fox Ferry remembers your choice for each device and retries after a lost connection. Closing the viewer ends the session and its retries.
 
 ## Mouse and keyboard sharing
 
-If you already paired mouse and keyboard sharing, Handoff Fox refreshes it when the input connection returns after wake or an interruption. A paused input service stays paused. If you turned Tailscale off, reconnect it from the Tailscale menu to make that route available again.
+If you already paired mouse and keyboard sharing, Fox Ferry refreshes it when the input connection returns after wake or an interruption. A paused input service stays paused. If you turned Tailscale off, reconnect it from the Tailscale menu to make that route available again.
 
-Open **Mouse layout** in the Fox. Choose the diagram that matches where your Linux computer sits. The right edge means the far-right edge of your Mac’s combined desktop when you use an external display. The arrangement applies to a two-computer Deskflow setup with reciprocal edge links. Applying it reloads the running input service briefly.
+Open **Mouse layout** in the Mac fox menu. Choose the diagram that matches where your Linux computer sits. The right edge means the far-right edge of your Mac’s combined desktop when you use an external display. This control works with an existing two-computer input setup where crossing the opposite edge takes you back. Applying it reloads the running input service briefly.
 
 Cross the selected edge of the Mac desktop to move to Linux. Cross the opposite edge of the Linux desktop to return. The Fox status names the layer that needs attention, such as Tailscale, SSH, or mouse and keyboard sharing. Open **Mouse layout** to see what to check next.
 
-## Files, clipboard, and projects
+## Quick actions, clipboard, and projects
+
 - **Control + Option + J** opens the Mac quick panel for the last desktop, file, link, screenshot, or saved project. On Omarchy, `./script/install_hypr_hotkey.sh` adds **Ctrl + Alt + J** for the Linux quick panel.
 - Drop one local file onto the fox in Mac Quick Actions to send it to the named Linux device. On Omarchy, drop it onto the fox on the tray card to queue it for the Mac.
-- To glance at Linux jobs, open **Fox options** in the Mac menu and enable **Show Linux jobs**. Choose a job to see its logs or artifact. The glance view refreshes while the menu is open.
-- **Send & projects** accepts a dropped file up to 128 MiB or an HTTP or HTTPS link. A current Linux receiver reports delivered items in **Transfer Inbox** and keeps tickets for retries. Use **Save folder** to add a Linux project and open its folder, terminal, or approved presets.
+- To glance at Linux jobs, open **More actions** in the Mac menu and enable **Show Linux jobs**. Choose a job to see its logs or artifact. The glance view refreshes while the menu is open.
+- To open a web link on the Linux desktop, choose **More actions** and **Send a link…**. To return to a Linux project, open **All controls**, choose **Save folder…**, and enter its Linux path. Saved projects let you open a folder or terminal and run approved presets.
 - **Clipboard** provides manual plain-text copy in both directions. Enable **Automatic** for each device you want to share with. An active desktop or configured input pairing is required. Wayland uses `wl-copy` and `wl-paste`.
 - For Linux-to-Mac handoffs, install the optional Linux tray using `./script/install_omarchy.sh`. Enable receiving from that device during pairing or under **Check connection**. The Linux quick panel queues files and links while the Mac is away. The Mac defaults to `~/Downloads/Handoff Fox` and lets you choose another folder for that peer.
 
@@ -52,7 +67,7 @@ Cross the selected edge of the Mac desktop to move to Linux. Cross the opposite 
 
 | Linux setup | Verified |
 | --- | --- |
-| Omarchy with Hyprland and Gliff | Pairing, Mirror and Private Screen over Tailscale, reconnect after interrupting SSH, and the GTK tray. |
+| Omarchy with Hyprland and desktop sharing | Pairing, Mirror and Private Screen over Tailscale, reconnect after interrupting SSH, and the GTK tray. |
 | Debian 13 without a desktop | Fresh SSH receiver installation and job listing. Receiver installation took under two seconds after key and host trust setup in the test fixture. |
 
 Keyboard and clipboard support depend on the desktop session and input pairing. First-time onboarding on a clean Mac and desktop control on a second Hyprland distro remain to be verified.

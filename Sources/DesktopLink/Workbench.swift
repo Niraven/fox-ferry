@@ -31,9 +31,11 @@ final class WorkbenchModel: ObservableObject {
     @Published private(set) var hostKeys: [HostTrust.Key] = []
     @Published private(set) var hostKeyError: String?
     @Published private(set) var loadingHostKeys = false
-    @Published private(set) var gliffHint: PeerReply?
+    private var hostKeyAddress: String?
+    @Published private(set) var desktopSetupHint: PeerReply?
     @Published private(set) var preflight: ConnectionCheck?
     @Published private(set) var checkingPreflight = false
+    @Published private(set) var preflightAddress: String?
     private var lastJobRefresh = Date.distantPast
     private var lastAgentProbe = Date.distantPast
     private var transferProtocols: [String: Bool]
@@ -57,7 +59,7 @@ final class WorkbenchModel: ObservableObject {
         peers = saved ?? []
         if saved == nil, let address = defaults.string(forKey: "initialLinuxPeer"),
            PeerClient.validAddress(address) {
-            peers = [LinuxPeer(address: address, name: "Citadel")]
+            peers = [LinuxPeer(address: address, name: address)]
         }
         selected = defaults.string(forKey: "selectedLinuxPeer").flatMap { address in
             peers.contains { $0.address == address } ? address : nil
@@ -125,7 +127,7 @@ final class WorkbenchModel: ObservableObject {
         selected = peer.address
         projects = info.projects ?? []
         volumes = info.volumes ?? []
-        desktopAvailability = info.desktopAvailability
+        updateDesktopAvailability(info.desktopAvailability, for: address)
         connectionCheck = nil
         jobs = []
         jobDetail = nil
@@ -158,11 +160,7 @@ final class WorkbenchModel: ObservableObject {
         let check = await Task.detached(priority: .utility) { PeerClient.checkConnection(address) }.value
         if selected == address {
             connectionCheck = check
-            if let failing = check.steps.first(where: { $0.state == .actionNeeded }) {
-                reachability[address] = .unreachable(String(failing.detail.prefix(52)))
-            } else {
-                noteReachable(address)
-            }
+            recordReachability(check, for: address)
         }
     }
 
@@ -171,14 +169,19 @@ final class WorkbenchModel: ObservableObject {
     func preflightCheck(_ address: String) async {
         guard PeerClient.validAddress(address), !checkingPreflight else { return }
         checkingPreflight = true
+        preflightAddress = address
         preflight = nil
         defer { checkingPreflight = false }
         let check = await Task.detached(priority: .utility) { PeerClient.checkConnection(address) }.value
         preflight = check
-        if let failing = check.steps.first(where: { $0.state == .actionNeeded }) {
-            reachability[address] = .unreachable(String(failing.detail.prefix(52)))
-        } else if check.steps.allSatisfy({ $0.state == .ready || $0.state == .unchecked }) {
+        recordReachability(check, for: address)
+    }
+
+    private func recordReachability(_ check: ConnectionCheck, for address: String) {
+        if check.receiverReached {
             noteReachable(address)
+        } else if let failing = check.steps.first(where: { $0.state == .actionNeeded }) {
+            reachability[address] = .unreachable(String(failing.detail.prefix(52)))
         }
     }
 
@@ -187,6 +190,7 @@ final class WorkbenchModel: ObservableObject {
     func loadHostKeys(_ address: String) async {
         guard PeerClient.validAddress(address), !loadingHostKeys else { return }
         loadingHostKeys = true
+        hostKeyAddress = address
         hostKeyError = nil
         hostKeys = []
         defer { loadingHostKeys = false }
@@ -200,6 +204,7 @@ final class WorkbenchModel: ObservableObject {
     }
 
     func trustHost(_ address: String) async -> Bool {
+        guard hostKeyAddress == address, !hostKeys.isEmpty else { return false }
         let keys = hostKeys
         do {
             try await Task.detached(priority: .userInitiated) { try HostTrust.trust(keys) }.value
@@ -212,12 +217,22 @@ final class WorkbenchModel: ObservableObject {
         }
     }
 
-    /// How Gliff would be installed here, if the owner wants it. Reported, never run.
-    func loadGliffHint(for address: String) async {
-        guard gliffHint == nil else { return }
-        gliffHint = try? await Task.detached(priority: .utility) {
+    private func updateDesktopAvailability(_ availability: DesktopAvailability?, for address: String) {
+        desktopAvailability = availability
+        desktopSetupHint = nil
+        if availability == .needsGliff {
+            Task { await loadDesktopSetupHint(for: address) }
+        }
+    }
+
+    /// Shows desktop sharing setup instructions for the selected Linux computer.
+    func loadDesktopSetupHint(for address: String) async {
+        guard selected == address, loadedPeer == address, desktopSetupHint == nil else { return }
+        let hint = try? await Task.detached(priority: .utility) {
             try PeerClient.request(PeerRequest(action: "setup-hint"), on: address)
         }.value
+        guard selected == address, loadedPeer == address, desktopAvailability == .needsGliff else { return }
+        desktopSetupHint = hint
     }
 
     func savePreset(_ project: LinuxProject, name: String, script: String, arguments: String, artifact: String) async {
@@ -259,6 +274,9 @@ final class WorkbenchModel: ObservableObject {
 
     func clearPairingError() {
         pairingError = nil
+        hostKeyAddress = nil
+        hostKeys = []
+        hostKeyError = nil
         needsHostVerification = false
     }
 
@@ -341,7 +359,8 @@ final class WorkbenchModel: ObservableObject {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Send"
-        panel.message = "Send to \(deviceName(target))"
+        panel.title = "Send to \(deviceName(target))"
+        panel.message = "\(deviceName(target)) · \(volumeName(destination))\nChoose one file up to 128 MiB."
         if imagesOnly { panel.allowedContentTypes = [.image] }
         panel.begin { answer in
             guard answer == .OK, let file = panel.url else { return }
@@ -486,10 +505,8 @@ final class WorkbenchModel: ObservableObject {
             if let disks = reply.volumes { volumes = disks }
             if request.action == "pair" {
                 loadedPeer = target
-                desktopAvailability = reply.desktopAvailability
+                updateDesktopAvailability(reply.desktopAvailability, for: target)
                 supportsJobs = reply.jobProtocol == 1
-                gliffHint = nil
-                if reply.desktopAvailability == .needsGliff { Task { await loadGliffHint(for: target) } }
                 rememberTransferProtocol(reply, for: target)
             }
             if ["build", "scrape"].contains(request.action), reply.output != nil { result = reply }
@@ -654,7 +671,7 @@ struct Workbench: View {
                         desktopCard
                         if showConnection { connectionDetails }
                         handoff
-                        TransferInboxView(inbox: inbox, address: model.selected)
+                        TransferInboxView(inbox: inbox, address: model.selected, receivingPeer: model.receivingPeer)
                         projects
                         if model.supportsJobs { JobPanel(model: model) }
                         DisclosureGroup("Research tools", isExpanded: $showResearch) {
@@ -675,7 +692,7 @@ struct Workbench: View {
 
     private var header: some View {
         HStack(spacing: 9) {
-            Text(model.selected == nil ? "Set up Handoff Fox" : "Handoff").font(.headline)
+            Text(model.selected == nil ? "Set up Fox Ferry" : "Send & projects").font(.headline)
             Spacer()
             if !model.peers.isEmpty {
                 ClipboardMenu(model: model, sync: clipboardSync).fixedSize()
@@ -706,7 +723,7 @@ struct Workbench: View {
         return VStack(alignment: .leading, spacing: 8) {
             Text("Pair a Linux computer").font(.subheadline.weight(.semibold))
             Text(model.peers.isEmpty
-                 ? "Your SSH key has to reach the account first. Then pair once and the fox opens it in a click."
+                 ? "Enter the same address you use to sign in to Linux with an SSH key."
                  : "Add another Linux computer you reach over SSH.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -732,24 +749,29 @@ struct Workbench: View {
                 .controlSize(.small)
                 .disabled(model.checkingPreflight)
             }
-            if let check = model.preflight, check.steps.contains(where: { $0.state != .ready }) {
+            if let check = model.preflight, model.preflightAddress == target {
                 FoxChecklist(steps: check.steps, compact: false)
             }
             Toggle("Receive handoffs from this device on this Mac", isOn: $receiveWhenPaired)
                 .font(.callout)
             if model.needsHostVerification, PeerClient.validAddress(target) {
-                if model.hostKeys.isEmpty {
+                if let keyError = model.hostKeyError {
+                    Text(keyError).font(.caption).fixedSize(horizontal: false, vertical: true)
+                }
+                if model.loadingHostKeys {
+                    Text("Reading the host key…").font(.caption)
+                } else if model.hostKeys.isEmpty {
                     Text("Compare the fingerprint SSH shows with the host key on Linux before approving it.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Copy verification command") { model.copyHostVerificationCommand(for: target) }
                 } else {
-                    Text("Compare with the key on Linux, then trust it:")
+                    Text("Compare each fingerprint with the corresponding host key on Linux before trusting this computer.")
                         .font(.caption).foregroundStyle(.secondary)
-                    ForEach(model.hostKeys.prefix(2)) { key in
+                    ForEach(model.hostKeys) { key in
                         Text("\(key.type) \(key.fingerprint)")
                             .font(.system(.caption, design: .monospaced))
                             .textSelection(.enabled)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     HStack {
                         Button("Trust and pair") {
@@ -875,7 +897,7 @@ struct Workbench: View {
                 let inputReady = input.inputPeerAddress == selected && input.status?.connected == true
                 checkRow("Shared keyboard and mouse",
                          detail: inputReady ? "Connected · Cross the shared edge to switch computers"
-                                            : "Check the Deskflow and Waynergy pairing for this device",
+                                            : "Open Mouse layout to check input sharing for this device",
                          status: inputReady ? .ready : .unchecked)
                 checkRow("Automatic clipboard",
                          detail: clipboardSync.address == selected && clipboardSync.ready ? "Connected" : "Turn on sharing for this device in Clipboard",
@@ -887,7 +909,7 @@ struct Workbench: View {
                 HStack(spacing: 6) {
                     ForEach([Shortcut.hermes, Shortcut.herdr, Shortcut.workspace], id: \.rawValue) { target in
                         Button(target.rawValue.capitalized) { Task { await input.open(target) } }
-                            .disabled(input.inputPeerAddress == nil)
+                            .disabled(input.inputPeerAddress != selected)
                     }
                 }
                 .controlSize(.small)
@@ -902,11 +924,13 @@ struct Workbench: View {
         let symbol = status == .ready ? "checkmark.circle" : status == .actionNeeded ? "exclamationmark.circle" : "circle.dashed"
         return HStack(alignment: .firstTextBaseline, spacing: 7) {
             Image(systemName: symbol).foregroundStyle(status == .actionNeeded ? Color.orange : .secondary)
+                .accessibilityHidden(true)
             Text(title).fontWeight(.medium)
             Text(detail).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
+        .accessibilityValue(Text(status.spokenLabel))
     }
 
     @ViewBuilder private var desktopSetup: some View {
@@ -917,9 +941,9 @@ struct Workbench: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Label("Set up Linux desktop sharing", systemImage: "display")
-                    Link("Linux setup", destination: URL(string: "https://github.com/omacom/gliff")!)
+                    Link("Linux setup", destination: URL(string: "https://github.com/Niraven/handoff-fox/blob/main/docs/SETUP.md#open-the-linux-desktop")!)
                 }
-                if let hint = model.gliffHint {
+                if let hint = model.desktopSetupHint {
                     if let command = hint.command {
                         HStack(spacing: 6) {
                             Text(command)
@@ -929,6 +953,7 @@ struct Workbench: View {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(command, forType: .string)
                             }
+                            .accessibilityLabel("Copy Linux desktop sharing setup command")
                             .controlSize(.small)
                         }
                     } else if hint.packageManager != nil {
@@ -1004,7 +1029,7 @@ struct Workbench: View {
                         }
                         .disabled(presetName.isEmpty || presetScript.isEmpty || presetProject.isEmpty)
                     }
-                    Text("The script must already exist inside the project and be executable. Handoff Fox cannot add one the Linux owner didn't put there.")
+                    Text("The script must already exist inside the project and be executable. Fox Ferry cannot add one the Linux owner didn't put there.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(8)

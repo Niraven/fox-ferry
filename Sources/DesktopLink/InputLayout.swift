@@ -75,8 +75,8 @@ struct InputLayout: Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .unsupported: "Layout controls need a Deskflow setup with one Mac and one Linux computer."
-            case .reloadFailed: "Deskflow couldn’t reload the arrangement. The previous configuration was restored."
+            case .unsupported: "Mouse layout needs one Mac and one Linux computer linked along their left and right edges."
+            case .reloadFailed: "Fox Ferry couldn’t apply the new mouse layout. Check your arrangement and try again."
             }
         }
     }

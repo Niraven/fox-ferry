@@ -48,7 +48,7 @@ final class LinkModel: ObservableObject {
         } catch {
             layout = nil
             layoutFeedback = (error as? InputLayout.LayoutError)?.localizedDescription
-                ?? "Couldn’t read the Deskflow layout."
+                ?? "Couldn’t read the mouse layout."
         }
     }
 
@@ -65,7 +65,7 @@ final class LinkModel: ObservableObject {
             recovery = InputRecovery()
         } catch {
             layoutFeedback = (error as? InputLayout.LayoutError)?.localizedDescription
-                ?? "Couldn’t read or save the Deskflow layout."
+                ?? "Couldn’t read or save the mouse layout."
         }
         savingLayout = false
         updating = false
@@ -191,14 +191,14 @@ final class LinkController: NSObject, NSApplicationDelegate {
         panel.sizingOptions = [.preferredContentSize]
         popover.contentViewController = panel
         if let button = menuItem.button {
-            button.setAccessibilityLabel("Handoff Fox")
+            button.setAccessibilityLabel("Fox Ferry")
             button.target = self
             button.action = #selector(toggle)
         }
         redraw()
         model.$status.sink { [weak self] value in
             guard let self else { return }
-            self.menuItem.button?.toolTip = self.model.inputPeerAddress.flatMap { _ in value?.title } ?? "Handoff Fox"
+            self.menuItem.button?.toolTip = self.model.inputPeerAddress.flatMap { _ in value?.title } ?? "Fox Ferry"
             self.updateClipboard(inputConnected: value?.connected == true, desktopHost: self.desktop.activeHost,
                                  selected: self.workbenchModel.selected)
         }.store(in: &observations)
@@ -248,7 +248,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         notifier.prepare()
         inbox.fileDeliveries.sink { [weak self] transfer in
             guard let self, self.notificationsEnabled else { return }
-            self.notifier.post("Delivered", "\(transfer.title) landed on \(self.workbenchModel.selectedName).")
+            self.notifier.post("Delivered", "\(transfer.title) landed on \(self.workbenchModel.deviceName(transfer.address)).")
         }.store(in: &observations)
         inbox.$lastReceived.compactMap { $0 }.sink { [weak self] message in
             guard let self, self.notificationsEnabled else { return }
@@ -358,7 +358,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered, defer: false
             )
-            window.title = "Handoff Fox"
+            window.title = "Fox Ferry"
             window.contentMinSize = NSSize(width: 530, height: 410)
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(rootView: Workbench(model: workbenchModel, clipboardSync: clipboardSync, inbox: inbox, desktop: desktop, input: model))
@@ -378,7 +378,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         if quickWindow == nil {
             let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 332, height: 198),
                                  styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
-            window.title = "Handoff Fox Quick Actions"
+            window.title = "Fox Ferry Quick Actions"
             window.isReleasedWhenClosed = false
             window.isFloatingPanel = true
             window.hidesOnDeactivate = false
@@ -417,7 +417,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         image.isTemplate = true
         menuItem.button?.image = image
         menuItem.button?.toolTip = workbenchModel.selected == nil
-            ? "Handoff Fox"
+            ? "Fox Ferry"
             : "\(workbenchModel.selectedName) · \(reachability.summary)"
         menuItem.button?.setAccessibilityValue(reachability.summary)
     }
@@ -460,6 +460,7 @@ struct LinkPanel: View {
         if let error = devices.error { return (error, "exclamationmark.circle", palette.danger) }
         if let message = desktop.message { return (message, "display.trianglebadge.exclamationmark", palette.warning) }
         if let feedback = devices.clipboardFeedback { return (feedback, "clipboard", palette.textSecondary) }
+        if let notice = devices.notice { return (notice, "checkmark.circle", palette.textSecondary) }
         return nil
     }
 
@@ -533,7 +534,7 @@ struct LinkPanel: View {
             FoxCompanion(attentive: targetingFile, reaction: reaction)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(devices.selected.map { devices.deviceName($0) } ?? "Handoff Fox")
+                Text(devices.selected.map { devices.deviceName($0) } ?? "Fox Ferry")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
@@ -618,7 +619,7 @@ struct LinkPanel: View {
             }
             Divider()
             Button("All controls…", action: workbench)
-            Button("Quit Handoff Fox") { NSApp.terminate(nil) }
+            Button("Quit Fox Ferry") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .semibold))
@@ -635,7 +636,7 @@ struct LinkPanel: View {
 
     private var firstRun: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Pair the Linux computer you already reach over SSH. After that it is one click.")
+            Text("Enter the same address you use to sign in to Linux with an SSH key.")
                 .font(.system(size: 12))
                 .foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -655,7 +656,7 @@ struct LinkPanel: View {
                 .buttonStyle(FoxSecondaryButtonStyle(compact: true))
                 .disabled(devices.checkingPreflight)
             }
-            if let check = devices.preflight, check.steps.contains(where: { $0.state != .ready }) {
+            if let check = devices.preflight, devices.preflightAddress == trimmedPair {
                 FoxChecklist(steps: check.steps)
                     .padding(.top, 1)
             }
@@ -679,31 +680,30 @@ struct LinkPanel: View {
 
     @ViewBuilder private var hostKeyPrompt: some View {
         VStack(alignment: .leading, spacing: 5) {
+            if let error = devices.hostKeyError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if devices.loadingHostKeys {
                 Text("Reading the host key…")
                     .font(.system(size: 10))
                     .foregroundStyle(palette.textTertiary)
             } else if devices.hostKeys.isEmpty {
-                if let error = devices.hostKeyError {
-                    Text(error)
-                        .font(.system(size: 10))
-                        .foregroundStyle(palette.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Button("Copy the fingerprint command") {
+                Button("Copy verification command") {
                     devices.copyHostVerificationCommand(for: trimmedPair)
                 }
                 .buttonStyle(FoxSecondaryButtonStyle(compact: true))
             } else {
-                Text("Compare this with the key on Linux before trusting it:")
+                Text("Compare each fingerprint with the corresponding host key on Linux before trusting this computer.")
                     .font(.system(size: 10))
                     .foregroundStyle(palette.textSecondary)
-                ForEach(devices.hostKeys.prefix(2)) { key in
+                ForEach(devices.hostKeys) { key in
                     Text("\(key.type) \(key.fingerprint)")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
                 HStack(spacing: 6) {
@@ -894,7 +894,7 @@ struct LinkPanel: View {
             }
             .buttonStyle(.plain)
             .foxCard(raised: false, radius: 10)
-            .help("Open this job in Handoff Fox")
+            .help("Open this job in Fox Ferry")
         } else {
             Label(jobsReachable == nil ? "Checking Linux jobs…" :
                     jobsReachable == true ? "No recent Linux jobs" : "Linux job status unavailable",

@@ -193,6 +193,7 @@ struct FoxChecklist: View {
                     Image(systemName: symbol(step.state))
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(tone(step.state))
+                        .accessibilityHidden(true)
                     Text(step.name)
                         .font(.system(size: compact ? 10 : 11, weight: .medium))
                         .foregroundStyle(palette.textPrimary)
@@ -203,6 +204,7 @@ struct FoxChecklist: View {
                     Spacer(minLength: 0)
                 }
                 .accessibilityElement(children: .combine)
+                .accessibilityValue(Text(step.state.spokenLabel))
             }
         }
     }

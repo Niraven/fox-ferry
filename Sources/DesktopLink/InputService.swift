@@ -217,7 +217,7 @@ enum InputService {
     static func pause() -> String? {
         let result = run("/bin/launchctl", ["bootout", "\(domain)/\(server)"])
         return result.code == 0 || pid(of: server) == nil
-            ? nil : "macOS could not pause Deskflow."
+            ? nil : "Fox Ferry couldn’t pause mouse and keyboard sharing."
     }
 
     static func resume() -> String? {

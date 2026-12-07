@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Check the clipboard privacy gate against stand-in wl-clipboard tools."""
 
+import base64
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -17,8 +19,12 @@ HINTS = ("passwordmanagerhint", "org.nspasteboard.concealedtype", "org.nspastebo
 LIMIT = 64 * 1024
 
 WL_COPY = """#!/bin/sh
+mime="text/plain;charset=utf-8"
+if [ "$1" = "--type" ] && [ -n "$2" ]; then
+    mime="$2"
+fi
 cat > "$STATE/clipboard.bin"
-printf '%s' "text/plain;charset=utf-8" > "$STATE/types"
+printf '%s\n' "$mime" > "$STATE/types"
 touch "$STATE/copied"
 """
 
@@ -175,6 +181,127 @@ class ClipboardPrivacyTests(unittest.TestCase):
         (self.state / "changed").touch()
         received = frame(15)
         self.assertEqual(received, {"kind": "clipboard", "text": "typed on linux"})
+        process.stdin.close()
+        process.wait(timeout=10)
+
+    def test_clipboard_event_drains_oversized_and_image_stdin(self):
+        marker = self.state / "ready"
+        marker.touch()
+        oversized = b"a" * (LIMIT + 128 * 1024)
+        run = subprocess.run(
+            [sys.executable, str(PEER), "--clipboard-event", str(marker)],
+            env=self.env, input=oversized, capture_output=True, timeout=10,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace"))
+        self.assertEqual(run.stdout, b"")
+
+        # Image selection: emits clipboard-image frame and drains stdin cleanly.
+        png = b"\x89PNG\r\n\x1a\nfake-png-payload"
+        self.set_types("image/png\n")
+        self.set_clipboard(png)
+        run = subprocess.run(
+            [sys.executable, str(PEER), "--clipboard-event", str(marker)],
+            env=self.env | {"CLIPBOARD_TYPE": "image/png"},
+            input=png, capture_output=True, timeout=10,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace"))
+        emitted = json.loads(run.stdout.decode())
+        self.assertEqual(emitted["kind"], "clipboard-image")
+        self.assertEqual(emitted["mime"], "image/png")
+        self.assertEqual(emitted["sha256"], sha256(png).hexdigest())
+        self.assertEqual(base64.b64decode(emitted["data"]), png)
+
+    def test_watcher_respawns_after_crash_and_syncs_images(self):
+        crash_watch = """#!/bin/sh
+if [ "$1" = "--list-types" ]; then
+    cat "$STATE/types" 2>/dev/null
+    exit 0
+fi
+if [ "$2" = "--type" ]; then
+    cat "$STATE/clipboard.bin" 2>/dev/null
+    exit 0
+fi
+if [ "$2" = "--watch" ]; then
+    shift 2
+    n=$(cat "$STATE/spawns" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" > "$STATE/spawns"
+    "$@" < "$STATE/clipboard.bin"
+    if [ "$n" -eq 1 ]; then
+        exit 1
+    fi
+    while [ ! -f "$STATE/copied" ]; do sleep 0.05; done
+    sleep 0.1
+    CLIPBOARD_TYPE=image/png "$@" < "$STATE/clipboard.bin"
+    while [ ! -f "$STATE/changed" ]; do sleep 0.05; done
+    CLIPBOARD_TYPE=image/png "$@" < "$STATE/clipboard.bin"
+    exit 0
+fi
+exit 1
+"""
+        tool = self.bin / "wl-paste"
+        tool.write_text(crash_watch)
+        tool.chmod(0o755)
+        self.set_clipboard(b"stale pre-existing text")
+
+        process = subprocess.Popen(
+            [sys.executable, str(PEER), "--watch-clipboard"], env=self.env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.addCleanup(lambda: (process.kill(), process.wait(), process.stdout.close(),
+                                 process.stderr.close()))
+        pending = bytearray()
+
+        def frame(seconds):
+            deadline_at = time.monotonic() + seconds
+            while b"\n" not in pending:
+                remaining = deadline_at - time.monotonic()
+                if remaining <= 0 or process.poll() is not None:
+                    return None
+                if select.select([process.stdout.fileno()], [], [], remaining)[0]:
+                    chunk = os.read(process.stdout.fileno(), 65536)
+                    if not chunk:
+                        return None
+                    pending.extend(chunk)
+            at = pending.index(b"\n")
+            line = bytes(pending[:at])
+            del pending[:at + 1]
+            return json.loads(line)
+
+        self.assertEqual(frame(15), {"kind": "ready"})
+        # Wait for the first watcher to crash and the stream to respawn it cleanly.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if (self.state / "spawns").exists() and int((self.state / "spawns").read_text().strip()) >= 2:
+                break
+            time.sleep(0.05)
+        self.assertGreaterEqual(int((self.state / "spawns").read_text().strip()), 2)
+        self.assertIsNone(frame(0.8), "respawn exported stale pre-existing clipboard")
+
+        # Mac -> Linux image should not echo back.
+        mac_png = b"\x89PNG\r\n\x1a\nmac-screenshot-bytes"
+        msg = json.dumps({
+            "kind": "clipboard-image",
+            "mime": "image/png",
+            "sha256": sha256(mac_png).hexdigest(),
+            "data": base64.b64encode(mac_png).decode("ascii"),
+        }).encode() + b"\n"
+        process.stdin.write(msg)
+        process.stdin.flush()
+        self.assertIsNone(frame(1.2), "the watcher echoed the image frame it wrote")
+        self.assertEqual((self.state / "clipboard.bin").read_bytes(), mac_png)
+
+        # Linux -> Mac image arrives cleanly.
+        linux_png = b"\x89PNG\r\n\x1a\nlinux-screenshot-bytes"
+        self.set_types("image/png\n")
+        self.set_clipboard(linux_png)
+        (self.state / "changed").touch()
+        received = frame(15)
+        self.assertEqual(received["kind"], "clipboard-image")
+        self.assertEqual(received["mime"], "image/png")
+        self.assertEqual(received["sha256"], sha256(linux_png).hexdigest())
+        self.assertEqual(base64.b64decode(received["data"]), linux_png)
+
         process.stdin.close()
         process.wait(timeout=10)
 

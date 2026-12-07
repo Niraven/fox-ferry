@@ -97,6 +97,9 @@ class TrayInstallerTests(InstallerTestCase):
         autostart = list((config / "autostart").glob("*.desktop"))
         self.assertEqual(len(applications), 1)
         self.assertEqual(len(autostart), 1)
+        for entry in [applications[0], autostart[0]]:
+            self.assertEqual(entry.name, "io.github.niraven.handofffox.desktop")
+            self.assertIn("Name=Fox Ferry", entry.read_text().splitlines())
         launcher = str(self.home / ".local/bin/desktop-link")
         self.assertIn(f'Exec="{launcher}"', applications[0].read_text())
         self.assertIn(f'Exec="{launcher}" --tray', autostart[0].read_text())
