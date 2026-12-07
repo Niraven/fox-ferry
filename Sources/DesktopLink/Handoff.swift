@@ -25,7 +25,12 @@ struct HandoffItem: Codable, Sendable {
 }
 
 enum FileHandoff {
-    static let limit = 128 * 1024 * 1024
+    // The wire format still uses a byte count, and Int is 64-bit on supported Macs.
+    static let limit: Int = 10 * 1024 * 1024 * 1024
+
+    static func transferTimeout(for size: Int) -> TimeInterval {
+        max(120, min(3600, 120 + Double(size) / Double(2 * 1024 * 1024)))
+    }
 
     final class ReceivePermit: @unchecked Sendable {
         private let lock = NSLock()
@@ -114,7 +119,8 @@ enum FileHandoff {
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
         let command = expected == nil ? "--upload" : "--upload-ticket"
         let (ssh, output, timer) = try start(".local/bin/desktop-link-peer \(command)", on: address,
-                                            config: sshConfig, input: input)
+                                            config: sshConfig, input: input,
+                                            timeout: transferTimeout(for: size))
         defer { timer.cancel() }
 
         let header = Header(id: ticket, name: name, size: size, volume: volume, sha256: expected)
@@ -169,7 +175,7 @@ enum FileHandoff {
         defer { try? fs.removeItem(at: partial) }
         defer { try? file.close() }
         let (ssh, output, timer) = try start(".local/bin/desktop-link-peer --download \(item.id)", on: address,
-                                            config: sshConfig)
+                                            config: sshConfig, timeout: transferTimeout(for: size))
         defer {
             timer.cancel()
             if ssh.isRunning { ssh.terminate() }
@@ -203,11 +209,17 @@ enum FileHandoff {
     private static func stream(_ source: FileHandle, expectedSize: Int, consume: (Data) throws -> Void) throws -> String {
         var count = 0
         var digest = SHA256()
-        while let data = try source.read(upToCount: 262_144), !data.isEmpty {
-            count += data.count
-            guard count <= expectedSize else { throw failure("The transfer exceeded the expected file size.") }
-            digest.update(data: data)
-            try consume(data)
+        while true {
+            // Drain any Foundation bridging temporaries per chunk, not per file.
+            let readChunk = try autoreleasepool {
+                guard let data = try source.read(upToCount: 262_144), !data.isEmpty else { return false }
+                count += data.count
+                guard count <= expectedSize else { throw failure("The transfer exceeded the expected file size.") }
+                digest.update(data: data)
+                try consume(data)
+                return true
+            }
+            if !readChunk { break }
         }
         guard count == expectedSize else { throw failure("The transfer stopped before all bytes arrived.") }
         return hex(digest)
@@ -220,7 +232,7 @@ enum FileHandoff {
         guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
               (0...Int64(limit)).contains(info.st_size) else {
             _ = Darwin.close(descriptor)
-            throw failure("Choose a regular file up to 128 MiB.")
+            throw failure("Choose a regular file up to 10 GiB.")
         }
         return (FileHandle(fileDescriptor: descriptor, closeOnDealloc: true), Int(info.st_size))
     }
@@ -243,7 +255,8 @@ enum FileHandoff {
         value.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) != nil
     }
 
-    private static func start(_ command: String, on address: String, config: URL?, input: Pipe? = nil)
+    private static func start(_ command: String, on address: String, config: URL?, input: Pipe? = nil,
+                              timeout: TimeInterval = 120)
         throws -> (Process, FileHandle, DispatchSourceTimer)
     {
         let ssh = Process()
@@ -255,7 +268,7 @@ enum FileHandoff {
         ssh.standardError = FileHandle.nullDevice
         try ssh.run()
         let timer = DispatchSource.makeTimerSource()
-        timer.schedule(deadline: .now() + 120)
+        timer.schedule(deadline: .now() + timeout)
         timer.setEventHandler { if ssh.isRunning { ssh.terminate() } }
         timer.resume()
         return (ssh, output.fileHandleForReading, timer)

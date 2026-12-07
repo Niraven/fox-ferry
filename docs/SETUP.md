@@ -33,14 +33,14 @@ If you already installed the receiver with an earlier preview, run `./script/ins
 ## Send your first file
 
 1. In the Mac fox menu, check the Linux device and destination. The menu next to **Send file…** lets you change the destination.
-2. Choose **Send file…** and pick a small file. The file chooser shows the device, destination volume, and 128 MiB limit. Choose **Send** to confirm. You can also drop one or more files or folders onto the fox in Quick Actions.
+2. Choose **Send file…** and pick a small file. The file chooser shows the device, destination volume, and 10 GiB limit. Choose **Send** to confirm. You can also drop one or more files or folders onto the fox in Quick Actions.
 3. Open **All controls** and expand **Transfer inbox**. With the current receiver, a delivered file has a confirmed destination on Linux. If the connection drops, reconnect and choose **Retry** on the same entry.
 
 File delivery works on a Linux machine without a graphical desktop.
 
 ### Drop at the screen edge, paste on arrival
 
-- **Edge Drop Shelf:** drag files or folders to the shared edge of your Mac screen and let go. The drop lands on the paired Linux computer, using the same destination and receipts as **Send file…**.
+- **Edge Drop Shelf:** drag files or folders to the shared edge of your Mac screen and let go. A frosted glass shelf fades in under the cursor as the drop is prepared, then recedes once the transfer is queued. The drop lands on the paired Linux computer, using the same destination and receipts as **Send file…**.
 - **Paste on arrival:** a landed file is also placed on the receiving computer’s clipboard as a file list. Click any chat box, editor, or upload field and press **Ctrl + V** on Linux or **Cmd + V** on Mac to attach the file without browsing for it. This is best effort: if no graphical clipboard is available, the transfer still completes normally.
 
 ## Open the Linux desktop
@@ -63,7 +63,7 @@ Cross the selected edge of the Mac desktop to move to Linux. Cross the opposite 
 
 - **Control + Option + J** opens the Mac quick panel for the last desktop, file, link, screenshot, or saved project. On Omarchy, `./script/install_hypr_hotkey.sh` adds **Ctrl + Alt + J** for the Linux quick panel.
 - Drop one or more files or folders directly onto the Mac menu-bar Fox icon (or Mac Quick Actions via **Control + Option + J**) to send them to the named Linux device. On Omarchy, drop them onto the fox on the tray card to queue them for the Mac. The card reports queued or delivered, offers **Retry** when a transfer fails, and confirms delivery from the Mac's receipt.
-- A dropped folder is zipped automatically on either Mac or Linux before it is sent, so the receiving machine gets `<folder>.zip` with the folder's files inside. Folders that are empty, larger than 128 MiB, or contain a key or certificate file (`.pem`, `.key`, `.p12`, `.kdbx`, `credentials`, `cookies`) are not sent, and symlinks inside a dropped folder are skipped.
+- A dropped folder is zipped automatically on either Mac or Linux before it is sent, so the receiving machine gets `<folder>.zip` with the folder's files inside. Folders that are empty, larger than 10 GiB, or contain a key or certificate file (`.pem`, `.key`, `.p12`, `.kdbx`, `credentials`, `cookies`) are not sent, and symlinks inside a dropped folder are skipped.
 - To glance at Linux jobs, open **More actions** in the Mac menu and enable **Show Linux jobs**. Choose a job to see its logs or artifact. The glance view refreshes while the menu is open.
 - To open a web link on the Linux desktop, choose **More actions** and **Send a link…**. To return to a Linux project, open **All controls**, choose **Save folder…**, and enter its Linux path. Saved projects let you open a folder or terminal and run approved presets.
 - **Clipboard** provides manual plain-text copy in both directions. Enable **Automatic** for each device you want to share with. An active desktop or configured input pairing is required. Wayland uses `wl-copy` and `wl-paste`.

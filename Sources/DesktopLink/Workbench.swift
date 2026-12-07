@@ -355,7 +355,7 @@ final class WorkbenchModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.prompt = "Send"
         panel.title = "Send to \(deviceName(target))"
-        panel.message = "\(deviceName(target)) · \(volumeName(destination))\nChoose one file up to 128 MiB."
+        panel.message = "\(deviceName(target)) · \(volumeName(destination))\nChoose one file up to 10 GiB."
         if imagesOnly { panel.allowedContentTypes = [.image] }
         panel.begin { answer in
             guard answer == .OK, let file = panel.url else { return }

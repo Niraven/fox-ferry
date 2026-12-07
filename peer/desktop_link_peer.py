@@ -37,7 +37,7 @@ MAX_ARTIFACT = 2 * 1024 * 1024
 MAX_CLIPBOARD = 64 * 1024
 MAX_CLIPBOARD_IMAGE = 16 * 1024 * 1024
 MAX_CLIPBOARD_IMAGE_FRAME = 24 * 1024 * 1024
-MAX_FILE = 128 * 1024 * 1024
+MAX_FILE = 10 * 1024 * 1024 * 1024
 OUTBOX = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "desktop-link/outbox"
 JOBS = OUTBOX.parent / "jobs"
 HEADLESS_TYPES = {"text": ("clipboard", "text/plain;charset=utf-8"),
@@ -389,7 +389,7 @@ def copy_file(source, target, expected=None):
     while buffer := source.read(min(262_144, MAX_FILE + 1 - total)):
         total += len(buffer)
         if total > MAX_FILE or (expected is not None and total > expected):
-            raise RequestError("Files can be up to 128 MiB.")
+            raise RequestError("Files can be up to 10 GiB.")
         digest.update(buffer)
         if target is not None:
             target.write(buffer)
@@ -405,7 +405,7 @@ def upload_file(durable=False):
     size = header["size"]
     volume = header["volume"]
     if type(size) is not int or not 0 <= size <= MAX_FILE:
-        raise RequestError("Files can be up to 128 MiB.")
+        raise RequestError("Files can be up to 10 GiB.")
     expected = header.get("sha256")
     if durable and (not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected)):
         raise RequestError("The file checksum is missing or invalid.")

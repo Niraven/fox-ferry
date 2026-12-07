@@ -2,6 +2,7 @@
 """Check the receiver's durable transfer protocol in a temporary home."""
 
 import hashlib
+import importlib.util
 import json
 import os
 import shlex
@@ -304,6 +305,16 @@ class TransferReceiptTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.outbox.iterdir()),
                          sorted([f"{queued['id']}.bin", f"{queued['id']}.json", in_flight.name]))
         self.assertFalse(any(path.exists() for path in stale))
+
+    def test_file_limit_is_ten_gibibytes(self):
+        specification = importlib.util.spec_from_file_location("desktop_link_peer", RECEIVER)
+        module = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(module)
+        self.assertEqual(module.MAX_FILE, 10 * 1024 * 1024 * 1024)
+        oversized = self.upload(uuid.uuid4().hex, b"x", size=module.MAX_FILE + 1)
+        self.assertFalse(oversized["ok"], oversized)
+        self.assertEqual(oversized["error"], "Files can be up to 10 GiB.")
+        self.assertFalse(self.folder.exists())
 
     def test_interrupted_commit_replans_past_a_foreign_file(self):
         ticket = uuid.uuid4().hex

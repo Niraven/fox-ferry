@@ -32,13 +32,18 @@ struct EdgeDropShelfChecks {
         precondition(EdgeDropGeometry.isNearEdge(CGPoint(x: 24, y: 420), in: screen, edge: .left, threshold: 28))
         precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: 60, y: 420), in: screen, edge: .left, threshold: 28))
         precondition(EdgeDropGeometry.isNearEdge(CGPoint(x: 60, y: 420), in: screen, edge: .left, threshold: 64))
-        precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: 6, y: 420), in: screen, edge: .left, threshold: -10))
+        precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: 0, y: 420), in: screen, edge: .left, threshold: -10))
 
         // A display that starts away from the main screen's origin.
         let external = CGRect(x: 1440, y: 120, width: 1920, height: 1080)
         precondition(EdgeDropGeometry.isNearEdge(CGPoint(x: external.minX + 10, y: 400), in: external, edge: .left))
         precondition(EdgeDropGeometry.isNearEdge(CGPoint(x: external.maxX - 10, y: 400), in: external, edge: .right))
         precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: external.minX + 10, y: 400), in: external, edge: .right))
+        precondition(!EdgeDropGeometry.isOuterEdge(.right, of: screen, among: [external]))
+        precondition(!EdgeDropGeometry.isOuterEdge(.left, of: external, among: [screen]))
+        precondition(EdgeDropGeometry.isOuterEdge(.left, of: screen, among: [external]))
+        precondition(EdgeDropGeometry.isOuterEdge(.right, of: screen, among: [external.offsetBy(dx: 100, dy: 0)]))
+        precondition(EdgeDropGeometry.isOuterEdge(.right, of: screen, among: [external.offsetBy(dx: 0, dy: 900)]))
 
         // The shelf sits under the menu bar, so the usable frame is shorter.
         let visible = CGRect(x: 0, y: 0, width: 1440, height: 875)
@@ -80,7 +85,36 @@ struct EdgeDropShelfChecks {
         precondition(negativePanel.minY >= negative.minY + EdgeDropGeometry.padding)
         precondition(negativePanel.maxY <= negative.maxY - EdgeDropGeometry.padding)
 
-        print("Edge drop edge detection, flush anchoring, and vertical clamping passed.")
+        // The dock's inset only affects Y. The glass stays on the physical screen edge.
+        let dockInset = visible.insetBy(dx: 100, dy: 0)
+        for edge: EdgeDropGeometry.Edge in [.left, .right] {
+            let approachX = edge == .left
+                ? screen.minX + EdgeDropGeometry.approachDistance
+                : screen.maxX - EdgeDropGeometry.approachDistance
+            let point = CGPoint(x: approachX, y: center.y)
+            precondition(EdgeDropGeometry.isNearEdge(point, in: screen, edge: edge,
+                                                     threshold: EdgeDropGeometry.approachDistance))
+            let peek = EdgeDropGeometry.panelFrame(for: point, in: dockInset, edge: edge,
+                                                   size: EdgeDropGeometry.peekSize, screenFrame: screen)
+            let armed = EdgeDropGeometry.expandedFrame(from: peek, edge: edge)
+            precondition(!peek.contains(point)) // Reveals before the cursor enters the dock.
+            precondition(armed.contains(point) && armed.contains(peek))
+            precondition(armed.midY == peek.midY)
+            if edge == .left {
+                precondition(peek.minX == screen.minX && armed.minX == peek.minX)
+            } else {
+                precondition(peek.maxX == screen.maxX && armed.maxX == peek.maxX)
+            }
+        }
+
+        #if os(macOS)
+        precondition(FileHandoff.limit == 10_737_418_240)
+        precondition(FileHandoff.transferTimeout(for: 0) == 120)
+        precondition(FileHandoff.transferTimeout(for: 5 * 1024 * 1024 * 1024) == 2680)
+        precondition(FileHandoff.transferTimeout(for: FileHandoff.limit) == 3600)
+        #endif
+
+        print("Edge drop approach, seams, sticky expansion, and vertical clamping passed.")
     }
 
     private static func near(_ lhs: CGFloat, _ rhs: CGFloat) -> Bool {

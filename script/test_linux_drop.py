@@ -166,6 +166,21 @@ class DropPreparationTests(unittest.TestCase):
         prepared = self.keep(desktop_link.prepare_drop_paths([folder]))
         self.assertEqual(prepared[0][0].name, "config.zip")
 
+    def test_drop_limit_is_ten_gibibytes(self):
+        self.assertEqual(desktop_link.MAX_DROP_BYTES, 10 * 1024 * 1024 * 1024)
+        self.assertEqual(desktop_link.drop_size_limit(desktop_link.MAX_DROP_BYTES), "10 GiB")
+        self.assertEqual(desktop_link.drop_size_limit(2 * 2**30), "2 GiB")
+        self.assertEqual(desktop_link.drop_size_limit(128 * 2**20), "128 MiB")
+        self.assertEqual(desktop_link.drop_size_limit(1024), "1024 bytes")
+
+    def test_peer_call_accepts_a_generous_timeout(self):
+        completed = mock.Mock(stdout='{"ok": true}')
+        with mock.patch("subprocess.run", return_value=completed) as run:
+            desktop_link.peer_call("--queue", "file", "big.bin", timeout=600)
+            self.assertEqual(run.call_args.kwargs["timeout"], 600)
+            desktop_link.peer_call("--queue", "desktop")
+            self.assertEqual(run.call_args.kwargs["timeout"], 20)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -130,7 +130,7 @@ def attention_summary(info):
     return " · ".join(reasons)
 
 
-MAX_DROP_BYTES = 128 * 1024 * 1024
+MAX_DROP_BYTES = 10 * 1024 * 1024 * 1024
 MAX_DROP_ENTRIES = 2_000
 MAX_DROP_DEPTH = 32
 SENSITIVE_DROP_EXTENSIONS = (".pem", ".key", ".p12", ".kdbx")
@@ -139,6 +139,8 @@ DROP_NAME_BYTES = 220
 
 
 def drop_size_limit(max_bytes):
+    if max_bytes >= 2**30 and max_bytes % 2**30 == 0:
+        return f"{max_bytes // 2**30} GiB"
     if max_bytes >= 2**20 and max_bytes % 2**20 == 0:
         return f"{max_bytes // 2**20} MiB"
     return f"{max_bytes} bytes"
@@ -257,10 +259,10 @@ def prepare_drop_paths(paths, max_bytes=MAX_DROP_BYTES):
     return prepared
 
 
-def peer_call(*args, payload=None):
+def peer_call(*args, payload=None, timeout=20):
     peer = str(Path.home() / ".local/bin/desktop-link-peer")
     completed = subprocess.run((peer, *args), input=json.dumps(payload) if payload else "",
-                               capture_output=True, text=True, timeout=20, check=False)
+                               capture_output=True, text=True, timeout=timeout, check=False)
     answer = json.loads(completed.stdout)
     if not answer.get("ok"):
         raise ValueError(answer.get("error") or "Handoff could not be completed.")
@@ -499,7 +501,7 @@ def open_panel(start_hidden, show_handoff=False):
                             reason = f"{label}: {error}" if str(error) else f"Could not prepare {label}."
                             continue
                         try:
-                            ticket = peer_call("--queue", "file", str(send_path))["handoffs"][0]["id"]
+                            ticket = peer_call("--queue", "file", str(send_path), timeout=600)["handoffs"][0]["id"]
                             tickets.append(ticket)
                             sent += 1
                         except (json.JSONDecodeError, KeyError, IndexError, subprocess.TimeoutExpired):
@@ -680,7 +682,7 @@ def open_panel(start_hidden, show_handoff=False):
                         chosen = dialog.get_file()
                         path = chosen.get_path() if chosen else None
                         if path:
-                            run_action(lambda: peer_call("--queue", "file", path), "File queued for your Mac.")
+                            run_action(lambda: peer_call("--queue", "file", path, timeout=600), "File queued for your Mac.")
                     dialog.destroy()
                     palette.file_picker = None
 

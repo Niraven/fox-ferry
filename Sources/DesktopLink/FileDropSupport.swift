@@ -15,12 +15,14 @@ struct PreparedDropItem: Sendable {
 }
 
 enum FileDropSupport {
-    static func prepareDropItems(_ urls: [URL], maxBytes: Int64 = 128 * 1024 * 1024) throws -> [PreparedDropItem] {
+    private static let limit: Int64 = 10 * 1024 * 1024 * 1024
+
+    static func prepareDropItems(_ urls: [URL], maxBytes: Int64 = limit) throws -> [PreparedDropItem] {
         guard urls.allSatisfy({ url in
             let host = url.host?.lowercased() ?? ""
             return url.isFileURL && (host.isEmpty || host == "localhost")
         }) else { throw Failure("Drop local files or folders.") }
-        let cap = min(max(maxBytes, 0), 128 * 1024 * 1024)
+        let cap = min(max(maxBytes, 0), limit)
         var prepared: [PreparedDropItem] = []
         do {
             for url in urls { prepared.append(try prepare(url, cap: cap)) }

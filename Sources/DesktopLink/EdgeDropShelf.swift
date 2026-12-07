@@ -6,6 +6,7 @@ import CoreGraphics
 
 #if canImport(AppKit)
 import AppKit
+import QuartzCore
 import SwiftUI
 #endif
 
@@ -16,6 +17,10 @@ enum EdgeDropGeometry {
         case left, right
     }
 
+    static let peekSize = CGSize(width: 48, height: 60)
+    static let armedSize = CGSize(width: 240, height: 60)
+    static let approachDistance: CGFloat = 64
+
     /// Space kept between the shelf and the top and bottom of the usable screen.
     static let padding: CGFloat = 12
 
@@ -23,8 +28,8 @@ enum EdgeDropGeometry {
     /// within `threshold` of the chosen edge. A negative threshold never matches.
     static func isNearEdge(_ point: CGPoint, in screenFrame: CGRect,
                            edge: Edge, threshold: CGFloat = 28) -> Bool {
-        let threshold = max(threshold, 0)
-        guard point.x >= screenFrame.minX, point.x <= screenFrame.maxX,
+        guard threshold >= 0,
+              point.x >= screenFrame.minX, point.x <= screenFrame.maxX,
               point.y >= screenFrame.minY, point.y <= screenFrame.maxY else { return false }
         switch edge {
         case .left:
@@ -34,164 +39,329 @@ enum EdgeDropGeometry {
         }
     }
 
+    /// A neighboring display sharing the side makes it an internal seam.
+    static func isOuterEdge(_ edge: Edge, of screen: CGRect, among others: [CGRect]) -> Bool {
+        !others.contains { frame in
+            guard frame.maxY > screen.minY, frame.minY < screen.maxY else { return false }
+            return switch edge {
+            case .left: abs(frame.maxX - screen.minX) <= 2
+            case .right: abs(frame.minX - screen.maxX) <= 2
+            }
+        }
+    }
+
     /// A frame flush with `edge`, centered on `point.y` and kept inside
     /// `visibleFrame` with `padding` at the top and bottom. The shelf never
     /// widens or narrows to dodge the menu bar or Dock; only its Y changes.
     static func panelFrame(for point: CGPoint, in visibleFrame: CGRect,
-                           edge: Edge, size: CGSize) -> CGRect {
+                           edge: Edge, size: CGSize, screenFrame: CGRect? = nil) -> CGRect {
         let width = size.width
         let height = size.height
-        let x: CGFloat = edge == .left ? visibleFrame.minX : visibleFrame.maxX - width
+        let screen = screenFrame ?? visibleFrame
+        let x = edge == .left ? screen.minX : screen.maxX - width
         let lowest = visibleFrame.minY + padding
         let highest = visibleFrame.maxY - height - padding
         let preferred = point.y - height / 2
         let y = highest < lowest ? lowest : min(max(preferred, lowest), highest)
         return CGRect(x: x, y: y, width: width, height: height)
     }
+
+    static func expandedFrame(from peek: CGRect, edge: Edge) -> CGRect {
+        let x = edge == .left ? peek.minX : peek.maxX - armedSize.width
+        return CGRect(origin: CGPoint(x: x, y: peek.minY), size: armedSize)
+    }
 }
 
 #if canImport(AppKit)
 
-private enum EdgeDropShelfMetrics {
-    static let size = CGSize(width: 240, height: 64)
+@MainActor
+private final class EdgeDropShelfPresentation: ObservableObject {
+    enum Phase: Equatable { case approaching, armed, taken }
+
+    @Published var phase: Phase = .approaching
+    @Published var target = ""
+    @Published var fileLabel = ""
+    @Published var edge: EdgeDropGeometry.Edge = .right
+    @Published var retracting = false
+    @Published var reduceMotion = false
 }
 
-/// A compact card that appears only while a file drag is at the configured
-/// screen edge, so it can share the corner with the pointer and immediately
-/// step aside when the drag ends.
-private struct EdgeDropShelfCard: View {
-    let target: String
-    let highlighted: Bool
+private struct EdgeDropGlass: NSViewRepresentable {
+    let edge: EdgeDropGeometry.Edge
+    static let radius: CGFloat = 15
 
-    @Environment(\.colorScheme) private var scheme
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let glass = NSVisualEffectView()
+        glass.material = .popover
+        // The panel is transparent. Only behind-window blending frosts the
+        // desktop and other apps rather than this panel's own empty background.
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.wantsLayer = true
+        return glass
+    }
 
-    private var palette: FoxPalette { FoxPalette(scheme: scheme) }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: highlighted ? "arrow.right.circle.fill" : "paperplane.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(palette.onAccent)
-                .frame(width: 30, height: 30)
-                .background(Circle().fill(palette.accent))
-            VStack(alignment: .leading, spacing: 2) {
-                Text(highlighted ? "Release to ferry" : "Drop to ferry to \(target)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(highlighted ? target : "Same receipt as Send file…")
-                    .font(.system(size: 10))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 11)
-        .frame(width: EdgeDropShelfMetrics.size.width,
-               height: EdgeDropShelfMetrics.size.height, alignment: .leading)
-        .foxCard(radius: 12)
+    func updateNSView(_ glass: NSVisualEffectView, context: Context) {
+        glass.layer?.cornerRadius = Self.radius
+        glass.layer?.maskedCorners = edge == .left
+            ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+            : [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        glass.layer?.masksToBounds = true
     }
 }
 
-/// The drop surface under the card. It owns no window and reports every drag
-/// transition so the controller can clear the panel immediately.
+@MainActor
+private struct EdgeDropShelfCard: View {
+    @ObservedObject var state: EdgeDropShelfPresentation
+    @Environment(\.colorScheme) private var scheme
+
+    private static let fox = NSImage(named: "FoxRest")
+    private var palette: FoxPalette { FoxPalette(scheme: scheme) }
+    private var left: Bool { state.edge == .left }
+    private var armed: Bool { state.phase == .armed }
+    private var taken: Bool { state.phase == .taken }
+    private var expanded: Bool { state.phase != .approaching && !state.retracting }
+    private var width: CGFloat { expanded ? EdgeDropGeometry.armedSize.width : EdgeDropGeometry.peekSize.width }
+    private var anchor: Alignment { left ? .leading : .trailing }
+    private var borderward: CGFloat { left ? -1 : 1 }
+    private var shellAnimation: Animation? {
+        if state.reduceMotion { return nil }
+        if state.retracting { return .easeInOut(duration: 0.14) }
+        return armed ? .spring(response: 0.24, dampingFraction: 0.78) : nil
+    }
+
+    var body: some View {
+        let corner = EdgeDropGlass.radius
+        let silhouette = UnevenRoundedRectangle(
+            topLeadingRadius: left ? 0 : corner, bottomLeadingRadius: left ? 0 : corner,
+            bottomTrailingRadius: left ? corner : 0, topTrailingRadius: left ? corner : 0,
+            style: .circular
+        )
+        ZStack(alignment: anchor) {
+            tab
+                .opacity(expanded ? 0 : 1)
+            expandedCard
+                .frame(width: EdgeDropGeometry.armedSize.width, height: EdgeDropGeometry.armedSize.height)
+                .opacity(expanded ? 1 : 0)
+        }
+        .frame(width: width, height: EdgeDropGeometry.armedSize.height, alignment: anchor)
+        .background {
+            ZStack {
+                EdgeDropGlass(edge: state.edge)
+                silhouette.fill(
+                    LinearGradient(colors: [
+                        (taken ? palette.success : palette.accent).opacity(armed || taken ? 0.26 : 0),
+                        .clear
+                    ], startPoint: left ? .leading : .trailing, endPoint: left ? .trailing : .leading)
+                )
+            }
+        }
+        .overlay {
+            silhouette.strokeBorder(
+                LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.06)],
+                               startPoint: .top, endPoint: .bottom),
+                lineWidth: 1
+            )
+        }
+        .clipShape(silhouette)
+        .opacity(state.retracting ? 0 : 1)
+        .animation(shellAnimation, value: expanded)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: anchor)
+        .environment(\.layoutDirection, .leftToRight)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityTitle)
+        .allowsHitTesting(false)
+    }
+
+    private var accessibilityTitle: String {
+        switch state.phase {
+        case .approaching: "Drop files to ferry to \(state.target)"
+        case .armed: "Ferry \(state.fileLabel) to \(state.target)"
+        case .taken: "Sending \(state.fileLabel) to \(state.target)"
+        }
+    }
+
+    private var tab: some View {
+        HStack(spacing: 3) {
+            if left { arrow }
+            fox
+            if !left { arrow }
+        }
+        .font(.system(size: 9, weight: .semibold))
+        .foregroundStyle(palette.textSecondary)
+        .frame(width: EdgeDropGeometry.peekSize.width,
+               height: EdgeDropGeometry.peekSize.height)
+    }
+
+    private var expandedCard: some View {
+        HStack(spacing: 8) {
+            if left { movingArrow }
+            VStack(alignment: left ? .trailing : .leading, spacing: 4) {
+                ZStack(alignment: left ? .trailing : .leading) {
+                    Text("Ferry to \(state.target)")
+                        .foregroundStyle(palette.textPrimary)
+                        .truncationMode(.middle)
+                        .opacity(taken ? 0 : 1)
+                    // A local drop has been accepted, not delivered. The receipt
+                    // in the menu popover still owns "Delivered" and the fox reaction.
+                    Label("Sending", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(palette.success)
+                        .shadow(color: palette.success.opacity(0.55), radius: 6)
+                        .scaleEffect(taken ? 1 : 0.86, anchor: left ? .trailing : .leading)
+                        .opacity(taken ? 1 : 0)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .animation(.easeOut(duration: 0.16), value: taken)
+                filePill
+            }
+            .frame(maxWidth: .infinity, alignment: left ? .trailing : .leading)
+            if !left { movingArrow }
+        }
+        .padding(.horizontal, 13)
+    }
+
+    private var filePill: some View {
+        Label {
+            Text(state.fileLabel).lineLimit(1).truncationMode(.middle)
+        } icon: {
+            Image(systemName: "doc.fill").imageScale(.small)
+        }
+        .font(.system(size: 10, weight: .medium))
+        .foregroundStyle(palette.textPrimary)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(palette.raisedTop.opacity(0.72), in: Capsule())
+        .modifier(BorderwardGlide(taken: taken, x: borderward * 105))
+    }
+
+    private var movingArrow: some View {
+        arrow
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(taken ? palette.success : palette.accent)
+            .shadow(color: taken ? palette.success : palette.accent, radius: 5)
+            .modifier(BorderwardGlide(taken: taken, x: borderward * 19))
+    }
+
+    private var arrow: Image { Image(systemName: left ? "chevron.left" : "chevron.right") }
+
+    @ViewBuilder private var fox: some View {
+        if let sprite = Self.fox {
+            Image(nsImage: sprite).resizable().interpolation(.none)
+                .frame(width: 22, height: 22)
+        } else {
+            Image(systemName: "pawprint.fill").foregroundStyle(palette.accent)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 22, height: 22)
+        }
+    }
+}
+
+private struct BorderwardGlide: ViewModifier {
+    let taken: Bool
+    let x: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: taken ? x : 0)
+            .opacity(taken ? 0 : 1)
+            .animation(.easeIn(duration: 0.22), value: taken)
+    }
+}
+
+/// The hosting view is decoration. AppKit owns the actual drag destination.
 private final class EdgeDropShelfDropView: NSView {
-    private let onHighlight: @MainActor (Bool) -> Void
+    private let onHighlight: @MainActor (String?) -> Void
     private let onExit: @MainActor () -> Void
     private let onDrop: @MainActor ([URL]) -> Bool
+    private var dragLabel: String?
 
-    init(size: CGSize, onHighlight: @escaping @MainActor (Bool) -> Void,
+    init(onHighlight: @escaping @MainActor (String?) -> Void,
          onExit: @escaping @MainActor () -> Void,
          onDrop: @escaping @MainActor ([URL]) -> Bool) {
         self.onHighlight = onHighlight
         self.onExit = onExit
         self.onDrop = onDrop
-        super.init(frame: NSRect(origin: .zero, size: size))
+        super.init(frame: NSRect(origin: .zero, size: EdgeDropGeometry.peekSize))
         registerForDraggedTypes([.fileURL])
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("Use init(size:onHighlight:onExit:onDrop:).") }
+    required init?(coder: NSCoder) { fatalError("Use init(onHighlight:onExit:onDrop:).") }
 
-    // The SwiftUI card must never swallow the drag or a click.
     override func hitTest(_ point: NSPoint) -> NSView? {
-        bounds.contains(point) ? self : nil
+        bounds.contains(convert(point, from: superview)) ? self : nil
     }
 
-    override func mouseUp(with event: NSEvent) { onExit() }
-
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        let accepts = readsFiles(sender)
-        onHighlight(accepts)
-        return accepts ? .copy : []
+        dragLabel = nil
+        return draggingUpdated(sender)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        let accepts = readsFiles(sender)
-        onHighlight(accepts)
-        return accepts ? .copy : []
+        let acceptsCopy = sender.draggingSourceOperationMask.contains(.copy)
+        if acceptsCopy, dragLabel == nil {
+            let urls = Self.files(in: sender.draggingPasteboard)
+            if let first = urls.first {
+                dragLabel = urls.count == 1 ? first.lastPathComponent : "\(urls.count) items"
+            }
+        }
+        let label = acceptsCopy ? dragLabel : nil
+        onHighlight(label)
+        return label == nil ? [] : .copy
     }
 
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-        onHighlight(false)
-        onExit()
-    }
-
-    override func draggingEnded(_ sender: any NSDraggingInfo) {
-        onHighlight(false)
-        onExit()
-    }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { finishDrag() }
+    override func draggingEnded(_ sender: any NSDraggingInfo) { finishDrag() }
 
     override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        let accepts = readsFiles(sender)
-        if !accepts { onHighlight(false) }
-        return accepts
+        sender.draggingSourceOperationMask.contains(.copy) && dragLabel != nil
     }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        let urls = sender.draggingPasteboard.readObjects(
-            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL] ?? []
-        onHighlight(false)
-        onExit()
-        guard !urls.isEmpty else { return false }
+        guard sender.draggingSourceOperationMask.contains(.copy) else { finishDrag(); return false }
+        let urls = Self.files(in: sender.draggingPasteboard)
+        guard !urls.isEmpty else { finishDrag(); return false }
         return onDrop(urls)
     }
 
-    private func readsFiles(_ sender: any NSDraggingInfo) -> Bool {
-        guard sender.draggingSourceOperationMask.contains(.copy) else { return false }
-        return sender.draggingPasteboard.canReadObject(
-            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
-        )
+    private func finishDrag() {
+        dragLabel = nil
+        onExit()
+    }
+
+    private static func files(in board: NSPasteboard) -> [URL] {
+        board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 }
 
-/// Owns the two global monitors so their cleanup lives beside their
-/// installation and cannot be skipped by a controller teardown order.
 private final class EdgeDragMonitor {
     private var tokens: [Any] = []
 
     func start(onDrag: @escaping @MainActor () -> Void,
-               onMouseUp: @escaping @MainActor () -> Void) {
+               onMouseUp: @escaping @MainActor () -> Void,
+               onEscape: @escaping @MainActor () -> Void) {
         stop()
-        let dragHandler = onDrag
-        let upHandler = onMouseUp
-        // Mouse-only global monitors need no Accessibility permission and never
-        // intercept the event, so normal border crossing keeps working.
+        // Event monitors observe only. If global key monitoring isn't available
+        // without Accessibility permission, AppKit's drag-exit still dismisses.
         let drag = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { _ in
-            MainActor.assumeIsolated { dragHandler() }
+            MainActor.assumeIsolated { onDrag() }
         }
         let up = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { _ in
-            MainActor.assumeIsolated { upHandler() }
+            MainActor.assumeIsolated { onMouseUp() }
         }
-        let esc = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { event in
-            if event.keyCode == 53 {
-                MainActor.assumeIsolated { upHandler() }
+        let escape = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { event in
+            if event.keyCode == 53 { MainActor.assumeIsolated { onEscape() } }
+        }
+        let local = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseUp]) { event in
+            if event.type == .leftMouseUp {
+                MainActor.assumeIsolated { onMouseUp() }
+            } else if event.keyCode == 53 {
+                MainActor.assumeIsolated { onEscape() }
             }
+            return event
         }
-        tokens = [drag, up, esc].compactMap { $0 }
+        tokens = [drag, up, escape, local].compactMap { $0 }
     }
 
     func stop() {
@@ -202,26 +372,21 @@ private final class EdgeDragMonitor {
     deinit { stop() }
 }
 
-/// Shows a small drop target only while a file is being dragged along the edge
-/// the mouse layout already uses. It is read-only with respect to the drag: the
-/// monitors observe, never swallow, and the panel is ordered out on the first
-/// mouse-up, drag exit, or drop so it cannot linger over the screen border.
+/// A nonactivating drop destination on the configured external edge. It stays
+/// anchored while armed and becomes click-through as soon as it takes the drop.
 @MainActor
 final class EdgeDropShelfController {
-    /// The edge the user crosses to reach Linux. `nil` disables the shelf.
     var activeEdge: EdgeDropGeometry.Edge? {
-        didSet {
-            guard activeEdge == nil, panel?.isVisible == true else { return }
-            hide()
-        }
+        didSet { if activeEdge != oldValue { hide() } }
     }
 
     private let onDrop: @MainActor ([URL]) -> Bool
     private let targetName: @MainActor () -> String
     private let monitor = EdgeDragMonitor()
+    private let state = EdgeDropShelfPresentation()
     private var panel: NSPanel?
-    private var hosting: NSHostingView<EdgeDropShelfCard>?
-    private var highlighted = false
+    private var mouseUpCleanup: Task<Void, Never>?
+    private var dropAnimation: Task<Void, Never>?
 
     init(onDrop: @escaping @MainActor ([URL]) -> Bool,
          targetName: @escaping @MainActor () -> String) {
@@ -229,7 +394,8 @@ final class EdgeDropShelfController {
         self.targetName = targetName
         monitor.start(
             onDrag: { [weak self] in self?.pointerMoved() },
-            onMouseUp: { [weak self] in self?.hide() }
+            onMouseUp: { [weak self] in self?.mouseReleased() },
+            onEscape: { [weak self] in self?.hide() }
         )
     }
 
@@ -238,40 +404,25 @@ final class EdgeDropShelfController {
         hide()
         panel?.contentView = nil
         panel = nil
-        hosting = nil
     }
 
     private func pointerMoved() {
-        guard let edge = activeEdge else {
-            hide()
-            return
-        }
+        guard state.phase != .taken, let edge = activeEdge else { return }
         let point = NSEvent.mouseLocation
         let screens = NSScreen.screens
-        guard let screen = screens.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(point) })
-                ?? NSScreen.main else {
+        guard let screen = screens.first(where: { $0.frame.contains(point) })
+                ?? screens.first(where: { $0.frame.insetBy(dx: -1, dy: -1).contains(point) }),
+              EdgeDropGeometry.isOuterEdge(edge, of: screen.frame,
+                                           among: screens.filter { $0 !== screen }.map(\.frame)) else {
             hide()
             return
         }
-        // Exclude internal display seams so multi-monitor Mac setups only trigger on the outer desktop edge.
-        let isOuterEdge: Bool = switch edge {
-        case .left: !screens.contains { $0 !== screen && $0.frame.maxX <= screen.frame.minX + 2 && $0.frame.maxY > screen.frame.minY && $0.frame.minY < screen.frame.maxY }
-        case .right: !screens.contains { $0 !== screen && $0.frame.minX >= screen.frame.maxX - 2 && $0.frame.maxY > screen.frame.minY && $0.frame.minY < screen.frame.maxY }
-        }
-        guard isOuterEdge else {
-            hide()
-            return
-        }
-        // While the pointer is on the card itself, keep it still: it is the drop
-        // target and must not slide out from under the drag.
-        if let panel = panel, panel.isVisible, panel.frame.contains(point) { return }
-        guard EdgeDropGeometry.isNearEdge(point, in: screen.frame, edge: edge) else {
-            hide()
-            return
-        }
-        let board = NSPasteboard(name: .drag)
-        guard board.canReadObject(forClasses: [NSURL.self],
-                                  options: [.urlReadingFileURLsOnly: true]) else {
+        // Don't let the panel follow the pointer while it is the destination.
+        if let panel, panel.isVisible, panel.frame.contains(point) { return }
+        guard EdgeDropGeometry.isNearEdge(point, in: screen.frame, edge: edge,
+                                          threshold: EdgeDropGeometry.approachDistance),
+              NSPasteboard(name: .drag).canReadObject(forClasses: [NSURL.self],
+                                                     options: [.urlReadingFileURLsOnly: true]) else {
             hide()
             return
         }
@@ -280,43 +431,31 @@ final class EdgeDropShelfController {
 
     private func show(on screen: NSScreen, edge: EdgeDropGeometry.Edge, at point: CGPoint) {
         let panel = self.panel ?? makePanel()
-        if !panel.isVisible {
-            highlighted = false
-            hosting?.rootView = EdgeDropShelfCard(target: targetName(), highlighted: false)
-        }
+        guard state.phase != .armed || !panel.isVisible else { return }
+        state.edge = edge
+        state.phase = .approaching
+        state.target = targetName()
+        state.retracting = false
+        state.reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let frame = EdgeDropGeometry.panelFrame(for: point, in: screen.visibleFrame,
-                                                edge: edge, size: EdgeDropShelfMetrics.size)
-        guard !panel.isVisible else {
-            panel.setFrame(frame, display: true)
-            return
-        }
-        panel.setFrame(frame, display: false)
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            panel.alphaValue = 1
-            panel.orderFrontRegardless()
-            return
-        }
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.12
-            panel.animator().alphaValue = 1
-        }
+                                                edge: edge, size: EdgeDropGeometry.peekSize,
+                                                screenFrame: screen.frame)
+        panel.setFrame(frame, display: panel.isVisible)
+        if !panel.isVisible { panel.orderFrontRegardless() }
     }
 
     private func makePanel() -> NSPanel {
         let view = EdgeDropShelfDropView(
-            size: EdgeDropShelfMetrics.size,
-            onHighlight: { [weak self] highlighted in self?.setCard(highlighted: highlighted) },
-            onExit: { [weak self] in self?.hide() },
+            onHighlight: { [weak self] label in self?.highlight(label) },
+            onExit: { [weak self] in self?.dragExited() },
             onDrop: { [weak self] urls in self?.drop(urls) ?? false }
         )
-        let hosting = NSHostingView(rootView: EdgeDropShelfCard(target: targetName(), highlighted: false))
+        let hosting = NSHostingView(rootView: EdgeDropShelfCard(state: state))
+        hosting.sizingOptions = []
         hosting.frame = view.bounds
         hosting.autoresizingMask = [.width, .height]
         view.addSubview(hosting)
-        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: EdgeDropShelfMetrics.size),
-                            styleMask: [.borderless, .nonactivatingPanel],
+        let panel = NSPanel(contentRect: view.frame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -330,27 +469,67 @@ final class EdgeDropShelfController {
         panel.isMovable = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.contentView = view
-        self.hosting = hosting
         self.panel = panel
         return panel
     }
 
-    private func setCard(highlighted: Bool) {
-        guard self.highlighted != highlighted else { return }
-        self.highlighted = highlighted
-        hosting?.rootView = EdgeDropShelfCard(target: targetName(), highlighted: highlighted)
+    private func highlight(_ label: String?) {
+        guard let panel, panel.isVisible, state.phase != .taken else { return }
+        guard let label else { hide(); return }
+        if state.fileLabel != label { state.fileLabel = label }
+        guard state.phase == .approaching else { return }
+        // Grow the hit area up front. The glass and the content spring into it.
+        panel.setFrame(EdgeDropGeometry.expandedFrame(from: panel.frame, edge: state.edge), display: true)
+        state.phase = .armed
     }
 
     private func drop(_ urls: [URL]) -> Bool {
-        hide()
-        return onDrop(urls)
+        guard state.phase == .armed, activeEdge == state.edge, panel?.isVisible == true,
+              onDrop(urls) else { hide(); return false }
+        mouseUpCleanup?.cancel()
+        mouseUpCleanup = nil
+        guard let panel, panel.isVisible, activeEdge != nil,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            hide()
+            return true
+        }
+        state.phase = .taken
+        panel.ignoresMouseEvents = true
+        dropAnimation = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled, let self else { return }
+            self.state.retracting = true
+            try? await Task.sleep(for: .milliseconds(140))
+            if !Task.isCancelled { self.hide() }
+        }
+        return true
+    }
+
+    private func mouseReleased() {
+        guard panel?.isVisible == true, state.phase != .taken else { return }
+        mouseUpCleanup?.cancel()
+        // The global observer can see the mouse-up before AppKit performs the drop.
+        mouseUpCleanup = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            if !Task.isCancelled { self?.dragExited() }
+        }
+    }
+
+    private func dragExited() {
+        if state.phase != .taken { hide() }
     }
 
     private func hide() {
-        guard let panel = panel, panel.isVisible else { return }
+        mouseUpCleanup?.cancel()
+        mouseUpCleanup = nil
+        dropAnimation?.cancel()
+        dropAnimation = nil
+        guard let panel, panel.isVisible || state.phase != .approaching else { return }
         panel.orderOut(nil)
-        panel.alphaValue = 1
-        highlighted = false
+        panel.ignoresMouseEvents = false
+        state.phase = .approaching
+        state.retracting = false
+        state.fileLabel = ""
     }
 }
 
