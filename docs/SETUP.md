@@ -69,7 +69,7 @@ A cloud VPS, a GPU box, or any server you reach over SSH pairs like a desktop. T
 
 1. Enter its SSH alias or `user@hostname` and choose **Pair Linux**. Compare the host key fingerprint, then choose **Trust and pair**.
 2. The receiver installs under `~/.local/bin`. **Send file…**, saved projects, approved jobs, and the shared clipboard work as they do on a desktop. **Open Desktop**, crossing, and the tray card need a graphical session, so they are unavailable here.
-3. A host saved in your SSH configuration appears under **Discovered SSH addresses** through peer discovery, beside Linux peers that Tailscale reports online.
+3. A host saved directly in `~/.ssh/config` appears under **Discovered SSH addresses** through peer discovery, beside Linux peers that Tailscale reports online.
 
 Headless file delivery uses the same ticket and receipt as a desktop. Nothing about where the file lands changes.
 
@@ -101,7 +101,7 @@ A dev server on a cloud box usually listens on `localhost` and cannot be reached
 2. Queue its address from the box: `desktop-link-peer --queue link http://localhost:3000`.
 3. Fox Ferry opens an SSH forward to that port and opens the page in your Mac browser at a loopback address.
 
-Open **All controls** to see active tunnels under **Forwarded Linux ports**. Choose **Stop** to close one; switching devices or quitting Fox Ferry closes them all. If nothing opens, check that receiving is enabled for this device under **Check connection**.
+Open the Fox Ferry menu-bar panel to see active tunnels under **Forwarded Linux ports**. Choose **Stop** to close one; switching devices or quitting Fox Ferry closes them all. If nothing opens, check that receiving is enabled for this device under **Check connection**.
 
 Only the port you name is forwarded, and the tunnel listens on `127.0.0.1` on the Mac, so neither the tunnel nor the service is reachable from your network.
 

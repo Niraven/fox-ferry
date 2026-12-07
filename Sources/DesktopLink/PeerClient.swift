@@ -61,6 +61,7 @@ struct PeerReply: Decodable, Sendable {
     let desktopOutput: String?
     let desktopStatus: String?
     let clipboardAvailable: Bool?
+    let clipboardMode: String?
     let job: LinuxJob?
     let jobs: [LinuxJob]?
     let jobProtocol: Int?

@@ -48,21 +48,40 @@ struct PortHandoffChecks {
     }
 
     private static func checkLocalTargets() {
-        func check(_ text: String, scheme: String, port: Int, path: String, rewritten: String) {
+        func check(_ text: String, scheme: String, remoteHost: String, port: Int, path: String, rewritten: String) {
             guard let url = URL(string: text), let target = PortHandoff.localTarget(for: url) else {
                 preconditionFailure("Missing local target for \(text)")
             }
-            precondition(target.scheme == scheme && target.port == port && target.pathAndQuery == path, text)
-            precondition(PortHandoff.forwardedURL(for: url, localPort: 49152)?.absoluteString == rewritten, text)
+            precondition(target.scheme == scheme && target.remoteHost == remoteHost && target.port == port && target.pathAndQuery == path, text)
+            precondition(PortHandoff.forwardedURL(for: url, localPort: 49152, isolationToken: "abc123")?.absoluteString == rewritten, text)
         }
 
-        check("http://LOCALHOST", scheme: "http", port: 80, path: "/", rewritten: "http://127.0.0.1:49152/")
-        check("https://127.0.0.1?ready=", scheme: "https", port: 443, path: "/?ready=",
-              rewritten: "https://127.0.0.1:49152/?ready=")
-        check("http://[::1]:8080/a%2Fb?q=x%2Fy#section", scheme: "http", port: 8080, path: "/a%2Fb?q=x%2Fy",
-              rewritten: "http://127.0.0.1:49152/a%2Fb?q=x%2Fy#section")
-        check("http://127.0.0.1:65535//example.invalid", scheme: "http", port: 65535, path: "//example.invalid",
-              rewritten: "http://127.0.0.1:49152//example.invalid")
+        check("http://LOCALHOST", scheme: "http", remoteHost: "127.0.0.1", port: 80, path: "/",
+              rewritten: "http://p80-abc123.localhost:49152/")
+        check("https://127.0.0.1?ready=", scheme: "https", remoteHost: "127.0.0.1", port: 443, path: "/?ready=",
+              rewritten: "https://p443-abc123.localhost:49152/?ready=")
+        check("http://[::1]:8080/a%2Fb?q=x%2Fy#section", scheme: "http", remoteHost: "[::1]", port: 8080, path: "/a%2Fb?q=x%2Fy",
+              rewritten: "http://p8080-abc123.localhost:49152/a%2Fb?q=x%2Fy#section")
+        check("http://127.0.0.1:65535//example.invalid", scheme: "http", remoteHost: "127.0.0.1", port: 65535, path: "//example.invalid",
+              rewritten: "http://p65535-abc123.localhost:49152//example.invalid")
+
+        for shorthand in ["http://127.1:8080", "http://foo.localhost:3000", "http://localhost.:3000"] {
+            let url = URL(string: shorthand)!
+            precondition(PortHandoff.isBrowserLoopback(url), shorthand)
+            precondition(PortHandoff.localTarget(for: url) == nil, shorthand)
+        }
+
+        let sanitized = PortHandoff.sanitizedSSHOptions(fromResolvedConfig: """
+            hostname 10.0.0.5
+            user dev
+            port 2222
+            localforward 0.0.0.0:9999 127.0.0.1:9999
+            remoteforward 8888 127.0.0.1:8888
+            dynamicforward 1080
+            identityfile ~/.ssh/id_ed25519
+            """)
+        precondition(sanitized.contains("hostname=10.0.0.5") && sanitized.contains("user=dev") && sanitized.contains("port=2222"))
+        precondition(!sanitized.contains { $0.contains("forward") })
 
         for text in ["ftp://localhost:80", "https://localhost.example:80", "http://127.0.0.2:80",
                      "http://[::2]:80", "http://user@localhost:80", "http://localhost:0",

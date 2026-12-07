@@ -57,7 +57,12 @@ class HeadlessBridgeTests(unittest.TestCase):
         return json.loads(run.stdout)
 
     def meta(self):
-        return json.loads((self.store / "meta.json").read_text())
+        header, _ = (self.store / "record.bin").read_bytes().split(b"\n", 1)
+        return json.loads(header.decode("utf-8"))
+
+    def payload(self):
+        _, raw = (self.store / "record.bin").read_bytes().split(b"\n", 1)
+        return raw
 
     def test_copy_and_paste_round_trip_text_without_a_display(self):
         run = self.copy(b"copied on a headless box")
@@ -79,7 +84,7 @@ class HeadlessBridgeTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace"))
         self.assertEqual(self.meta()["kind"], "clipboard-image")
         self.assertEqual(self.meta()["mime"], "image/png")
-        self.assertEqual((self.store / "payload.bin").read_bytes(), png)
+        self.assertEqual(self.payload(), png)
         pasted = self.paste("image/png")
         self.assertEqual(pasted.returncode, 0, pasted.stderr.decode(errors="replace"))
         self.assertEqual(pasted.stdout, png)
@@ -91,7 +96,7 @@ class HeadlessBridgeTests(unittest.TestCase):
 
         self.assertEqual(self.copy(b"plain text").returncode, 0)
         self.assertEqual(S_IMODE(self.store.stat().st_mode), 0o700)
-        for name in ("payload.bin", "meta.json", ".lock"):
+        for name in ("record.bin", ".lock"):
             self.assertEqual(S_IMODE((self.store / name).stat().st_mode), 0o600, name)
         wrong = self.paste("image/png")
         self.assertNotEqual(wrong.returncode, 0)
@@ -112,6 +117,15 @@ class HeadlessBridgeTests(unittest.TestCase):
         self.assertNotEqual(self.copy(b"\xff\xfe", "text").returncode, 0)
         unknown = self.copy(b"data", "text/html")
         self.assertNotEqual(unknown.returncode, 0)
+
+    def test_store_rejects_symlinks(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        self.store.symlink_to(outside)
+        blocked = self.copy(b"nope")
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_pair_reports_the_headless_clipboard_mode(self):
         reply = self.request("pair")

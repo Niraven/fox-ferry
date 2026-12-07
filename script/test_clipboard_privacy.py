@@ -116,7 +116,7 @@ class X11ImageClipboardTests(unittest.TestCase):
         self.assertTrue(reply["ok"], reply)
         self.assertEqual(reply["clipboardMode"], "x11")
         self.assertTrue(reply["clipboardAvailable"])
-        self.assertTrue(reply["clipboardImageAvailable"])
+        self.assertFalse(reply["clipboardImageAvailable"])
 
 
 class ClipboardPrivacyTests(unittest.TestCase):

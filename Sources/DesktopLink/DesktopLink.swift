@@ -227,7 +227,15 @@ final class LinkController: NSObject, NSApplicationDelegate {
             self?.redraw()
         }.store(in: &observations)
         workbenchModel.$reachability.dropFirst().sink { [weak self] _ in
-            self?.redraw()
+            guard let self else { return }
+            self.redraw()
+            self.updateClipboard(inputConnected: self.model.status?.connected == true,
+                                 desktopHost: self.desktop.activeHost, selected: self.workbenchModel.selected)
+        }.store(in: &observations)
+        workbenchModel.$clipboardModes.dropFirst().sink { [weak self] _ in
+            guard let self else { return }
+            self.updateClipboard(inputConnected: self.model.status?.connected == true,
+                                 desktopHost: self.desktop.activeHost, selected: self.workbenchModel.selected)
         }.store(in: &observations)
         model.$hop.dropFirst().sink { [weak self] _ in
             guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
@@ -308,7 +316,10 @@ final class LinkController: NSObject, NSApplicationDelegate {
     private func updateClipboard(inputConnected: Bool, desktopHost: String?, selected: String?) {
         let sameInput = selected != nil && selected == model.inputPeerAddress && inputConnected
         let sameDesktop = selected != nil && selected == desktopHost
-        clipboardSync.setTarget(selected, connected: sameInput || sameDesktop)
+        let headlessReachable = selected.map { address in
+            workbenchModel.clipboardModes[address] == "headless" && workbenchModel.reachability(for: address) == .reachable
+        } ?? false
+        clipboardSync.setTarget(selected, connected: sameInput || sameDesktop || headlessReachable)
     }
 
     private func startInbox(for address: String?) {

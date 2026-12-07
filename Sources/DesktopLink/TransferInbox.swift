@@ -417,7 +417,10 @@ final class HandoffInbox: ObservableObject {
             guard openDesktop != nil else { throw failure("Open Desktop is unavailable on this Mac.") }
         case "link":
             guard let link = url else { throw failure("The queued link is not a valid browser URL.") }
-            if PortHandoff.isLoopback(link) {
+            if PortHandoff.isBrowserLoopback(link) {
+                guard PortHandoff.localTarget(for: link) != nil else {
+                    throw failure("Use http://localhost:<port>, http://127.0.0.1:<port>, or http://[::1]:<port> for a forwarded Linux link.")
+                }
                 url = try await portForwards.forwardURL(link, from: record.address, sshConfig: sshConfig)
                 guard receivePermit === permit else { throw failure("Receiving from this device was paused.") }
                 forwarded = true

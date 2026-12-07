@@ -25,6 +25,7 @@ final class WorkbenchModel: ObservableObject {
     @Published private(set) var jobDetail: PeerReply?
     @Published private(set) var supportsJobs = false
     @Published private(set) var reachability: [String: PeerReachability] = [:]
+    @Published private(set) var clipboardModes: [String: String] = [:]
     @Published private(set) var lastSeen: [String: Date] = [:]
     @Published private(set) var agents: [LinuxAgentSession] = []
     @Published private(set) var agentsUnavailable = false
@@ -128,6 +129,7 @@ final class WorkbenchModel: ObservableObject {
         projects = info.projects ?? []
         volumes = info.volumes ?? []
         updateDesktopAvailability(info.desktopAvailability, for: address)
+        if let mode = info.clipboardMode { clipboardModes[address] = mode }
         connectionCheck = nil
         jobs = []
         jobDetail = nil
@@ -506,6 +508,7 @@ final class WorkbenchModel: ObservableObject {
             if request.action == "pair" {
                 loadedPeer = target
                 updateDesktopAvailability(reply.desktopAvailability, for: target)
+                if let mode = reply.clipboardMode { clipboardModes[target] = mode }
                 supportsJobs = reply.jobProtocol == 1
                 rememberTransferProtocol(reply, for: target)
             }

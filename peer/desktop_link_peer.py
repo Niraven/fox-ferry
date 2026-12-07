@@ -674,77 +674,83 @@ class ClipboardTools(NamedTuple):
     env: dict
 
 
+HEADLESS_RECORD = "record.bin"
+MAX_HEADLESS_META = 1024
+
+
 def headless_clipboard_dir():
     """Where a Linux machine without a display keeps its shared clipboard."""
     base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
     return base / "desktop-link/headless-clipboard"
 
 
-def ensure_headless_clipboard_dir():
+@contextmanager
+def open_headless_clipboard_dir(create=False):
     directory = headless_clipboard_dir()
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(directory, 0o700)
-    return directory
-
-
-def atomic_state_file(path, data):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+    if create:
+        if directory.is_symlink():
+            raise RequestError("Headless clipboard directory cannot be a symlink.")
+        directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
-            os.fchmod(temp.fileno(), 0o600)
-            temp.write(data)
-            temp.flush()
-            os.fsync(temp.fileno())
-            os.replace(temp.name, path)
-        finally:
-            Path(temp.name).unlink(missing_ok=True)
-
-
-def headless_clipboard_meta():
+            os.mkdir(directory, 0o700)
+        except FileExistsError:
+            pass
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = os.open(directory, flags)
     try:
-        meta = json.loads((headless_clipboard_dir() / "meta.json").read_text())
-    except (OSError, ValueError):
-        return None
-    return meta if isinstance(meta, dict) else None
+        st = os.fstat(dir_fd)
+        if not os.path.isdir(directory) or st.st_uid != os.getuid():
+            raise RequestError("Headless clipboard directory must be owned by the current user.")
+        if create:
+            os.fchmod(dir_fd, 0o700)
+        yield dir_fd, directory
+    finally:
+        os.close(dir_fd)
 
 
 def headless_clipboard_signature():
     # The stream only needs to know whether the store changed, not what it
-    # holds, so each poll costs one stat instead of a read of the payload.
+    # holds, so each poll costs one no-follow stat instead of a payload read.
     try:
-        status = os.stat(headless_clipboard_dir() / "meta.json")
-    except OSError:
+        with open_headless_clipboard_dir(create=False) as (dir_fd, _):
+            status = os.stat(HEADLESS_RECORD, dir_fd=dir_fd, follow_symlinks=False)
+    except (OSError, RequestError):
+        return None
+    if not S_ISREG(status.st_mode):
         return None
     return (status.st_mtime_ns, status.st_size, status.st_ino)
 
 
-def write_headless_clipboard(raw, kind, mime):
-    if not raw or len(raw) > MAX_CLIPBOARD_IMAGE:
-        raise RequestError("Copy a clipboard item up to 16 MiB.")
-    directory = ensure_headless_clipboard_dir()
-    digest = sha256(raw).hexdigest()
-    with (directory / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        previous = headless_clipboard_meta()
-        seq = previous.get("seq") if previous else 0
-        seq = seq + 1 if isinstance(seq, int) and seq >= 0 else 1
-        # Publish the bytes before the metadata that describes them. A reader
-        # that sees the new metadata always finds the matching payload, and
-        # verifies its checksum before trusting it.
-        atomic_state_file(directory / "payload.bin", raw)
-        meta = {"kind": kind, "mime": mime, "sha256": digest, "seq": seq}
-        atomic_state_file(directory / "meta.json", json.dumps(meta).encode())
-    return meta
-
-
-def read_headless_clipboard():
-    directory = headless_clipboard_dir()
+def _read_headless_record_fd(dir_fd):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        meta = json.loads((directory / "meta.json").read_text())
-        status = os.stat(directory / "payload.bin")
-        if not S_ISREG(status.st_mode) or not 0 < status.st_size <= MAX_CLIPBOARD_IMAGE:
+        fd = os.open(HEADLESS_RECORD, flags, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        status = os.fstat(fd)
+        if (not S_ISREG(status.st_mode) or status.st_uid != os.getuid()
+                or not 0 < status.st_size <= MAX_CLIPBOARD_IMAGE + MAX_HEADLESS_META):
             return None
-        raw = (directory / "payload.bin").read_bytes()
-    except (OSError, ValueError):
+        chunks = []
+        remaining = MAX_CLIPBOARD_IMAGE + MAX_HEADLESS_META + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65_536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        blob = b"".join(chunks)
+    finally:
+        os.close(fd)
+    if len(blob) > MAX_CLIPBOARD_IMAGE + MAX_HEADLESS_META or b"\n" not in blob:
+        return None
+    header, raw = blob.split(b"\n", 1)
+    if len(header) > MAX_HEADLESS_META or not 0 < len(raw) <= MAX_CLIPBOARD_IMAGE:
+        return None
+    try:
+        meta = json.loads(header.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
         return None
     if (not isinstance(meta, dict) or not isinstance(meta.get("kind"), str)
             or meta.get("kind") not in {"clipboard", "clipboard-image"}
@@ -753,6 +759,58 @@ def read_headless_clipboard():
             or sha256(raw).hexdigest() != meta.get("sha256")):
         return None
     return meta | {"data": raw}
+
+
+def write_headless_clipboard(raw, kind, mime):
+    if not raw or len(raw) > MAX_CLIPBOARD_IMAGE:
+        raise RequestError("Copy a clipboard item up to 16 MiB.")
+    digest = sha256(raw).hexdigest()
+    lock_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    with open_headless_clipboard_dir(create=True) as (dir_fd, _):
+        lock_fd = os.open(".lock", lock_flags, 0o600, dir_fd=dir_fd)
+        try:
+            lock_st = os.fstat(lock_fd)
+            if not S_ISREG(lock_st.st_mode) or lock_st.st_uid != os.getuid():
+                raise RequestError("Headless clipboard lock file is invalid.")
+            os.fchmod(lock_fd, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            previous = _read_headless_record_fd(dir_fd)
+            seq = previous.get("seq") if previous else 0
+            seq = seq + 1 if isinstance(seq, int) and seq >= 0 else 1
+            meta = {"kind": kind, "mime": mime, "sha256": digest, "seq": seq}
+            blob = json.dumps(meta, separators=(",", ":")).encode("utf-8") + b"\n" + raw
+            temp_name = f".record.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+            temp_fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                              0o600, dir_fd=dir_fd)
+            try:
+                os.fchmod(temp_fd, 0o600)
+                view = memoryview(blob)
+                written = 0
+                while written < len(view):
+                    written += os.write(temp_fd, view[written:])
+                os.fsync(temp_fd)
+                os.close(temp_fd)
+                temp_fd = None
+                os.replace(temp_name, HEADLESS_RECORD, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                os.fsync(dir_fd)
+            finally:
+                if temp_fd is not None:
+                    os.close(temp_fd)
+                try:
+                    os.unlink(temp_name, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    pass
+        finally:
+            os.close(lock_fd)
+    return meta
+
+
+def read_headless_clipboard():
+    try:
+        with open_headless_clipboard_dir(create=False) as (dir_fd, _):
+            return _read_headless_record_fd(dir_fd)
+    except (OSError, RequestError):
+        return None
 
 
 def headless_clipboard_type(options):
@@ -1091,8 +1149,7 @@ def headless_clipboard_stream():
                     last_signature = signature
                     if item["seq"] > last_seq:
                         last_seq = item["seq"]
-                        if not clipboard_echo(echoes, bytes.fromhex(item["sha256"])):
-                            relay_headless_clipboard(item)
+                        relay_headless_clipboard(item)
         remaining = expires - time.monotonic()
         if remaining <= 0:
             break
@@ -1108,6 +1165,7 @@ def headless_clipboard_stream():
                 raise RequestError("Clipboard frame is too large.")
             frame = json.loads(incoming_buf[:at])
             del incoming_buf[:at + 1]
+            expires = time.monotonic() + 28
             kind = frame.get("kind")
             if kind == "clipboard":
                 item = write_headless_clipboard(clipboard_text(frame.get("text")),
@@ -1117,10 +1175,8 @@ def headless_clipboard_stream():
                 item = write_headless_clipboard(raw, *HEADLESS_TYPES["image/png"])
             else:
                 continue
-            expires = time.monotonic() + 28
-            echoes.append((bytes.fromhex(item["sha256"]),
-                           time.monotonic() + (3 if kind == "clipboard" else 6)))
             last_seq = item["seq"]
+            last_signature = headless_clipboard_signature()
         if len(incoming_buf) > MAX_CLIPBOARD_IMAGE_FRAME:
             raise RequestError("Clipboard frame is too large.")
 
@@ -1952,7 +2008,7 @@ def request(payload):
         except (OSError, RequestError, subprocess.SubprocessError):
             pass
         capabilities = {"clipboardAvailable": clipboard_mode is not None,
-                        "clipboardImageAvailable": clipboard_mode is not None}
+                        "clipboardImageAvailable": clipboard_mode in {"wayland", "headless"}}
         if clipboard_mode is not None:
             capabilities["clipboardMode"] = clipboard_mode
         return {"name": socket.gethostname(), "system": "Linux",
