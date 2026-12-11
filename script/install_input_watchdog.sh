@@ -68,7 +68,7 @@ if [ -z "$unit" ]; then
     exit 0
 fi
 
-if [[ ! "$unit" =~ ^[A-Za-z0-9:_.@-]+\.service$ ]]; then
+if [[ ! "$unit" =~ ^[A-Za-z0-9:_.@{}.-]+\.service$ ]]; then
     warn "Not a user service name: $unit"
     exit 2
 fi
