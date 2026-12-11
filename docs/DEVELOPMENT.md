@@ -13,6 +13,16 @@ GitHub Actions runs `bash script/check_mac.sh` on macOS and the receiver regress
 
 The Mac panel, Omarchy tray card, and [motion previews](../previews/fox-motion.html) share the resting and alert sprites in `assets/`. Keep their 22-pixel grid when updating the artwork. A sender celebrates after a transfer receipt or acknowledgment is recorded. The receiver test suite checks that a queued or missing ticket never reports delivery.
 
+## Local commit checks
+
+Enable the repository hooks once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+`.githooks/pre-commit` scans staged added lines for credential shapes, runs `bash -n` on each staged shell script using its index blob, and runs the Python unit tests that match the staged files. Receiver, tray, or helper-script changes run the full discovery command; a staged `script/test_*.py` module runs on its own. It uses the staged copy, so a partially staged edit is checked as it will be committed.
+
 ## Update upstream components
 
 Open Desktop builds from a checksum-pinned mac-gliff source release and ships inside the Fox Ferry app as a hidden helper. There is no separate viewer app to install. `dependencies/mac-gliff-window-title.patch` adds the Fox Ferry window title, Actual Size and reconnect behavior. Retest both scaling modes, pointer alignment and reconnect after an outage when updating the patch. `dependencies/mac-gliff-event-frames.patch` is applied after it: a relay thread wakes the GTK main loop once per decoded frame, replacing upstream's fixed 8 ms poll, so an idle desktop costs no main-loop wake-ups. Retest that the picture keeps updating, that tabs switch and that reconnects do not leave stale sessions when updating either patch. Streaming and input use the upstream viewer and Linux server.

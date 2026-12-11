@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Handoff Fox pre-commit checks.
+#
+# Enable once per clone:
+#   git config core.hooksPath .githooks
+#
+# The hook reads staged content, so it checks what the commit will contain
+# rather than an unstaged working tree. It refuses to print a suspected secret;
+# it names the rule and the location only.
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+status=0
+note() { printf 'pre-commit: %s\n' "$*"; }
+problem() {
+    printf 'pre-commit: %s\n' "$*" >&2
+    status=1
+}
+
+mapfile -d '' staged < <(git diff --cached --name-only --diff-filter=ACMR -z)
+if [ "${#staged[@]}" -eq 0 ]; then
+    note "no staged files"
+    exit 0
+fi
+
+work="$(mktemp -d "${TMPDIR:-/tmp}/handoff-fox-precommit.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+
+# --- Secret scan -----------------------------------------------------------
+# Look only at added lines. High-confidence token shapes are always refused;
+# the generic assignment rule ignores the placeholders used in documentation
+# and test fixtures.
+secret_rule() {
+    local text="$1"
+
+    if [[ $text =~ -----BEGIN[[:space:]]+([A-Z]+[[:space:]]+)?PRIVATE[[:space:]]+KEY----- ]]; then
+        printf 'private key block'
+    elif [[ $text =~ (^|[^A-Za-z0-9])(AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[0-9A-Z]{16}([^A-Za-z0-9]|$) ]]; then
+        printf 'AWS access key id'
+    elif [[ $text =~ gh[pousr]_[A-Za-z0-9]{20,} ]]; then
+        printf 'GitHub token'
+    elif [[ $text =~ github_pat_[A-Za-z0-9_]{20,} ]]; then
+        printf 'GitHub fine-grained token'
+    elif [[ $text =~ xox[abprs]-[A-Za-z0-9-]{10,} ]]; then
+        printf 'Slack token'
+    elif [[ $text =~ sk-(ant-)?[A-Za-z0-9_-]{20,} ]]; then
+        printf 'API secret key'
+    elif [[ $text =~ AIza[0-9A-Za-z_-]{35} ]]; then
+        printf 'Google API key'
+    elif [[ $text =~ (sk|rk)_(live|test)_[0-9A-Za-z]{16,} ]]; then
+        printf 'Stripe secret key'
+    elif printf '%s' "$text" | grep -Eqi '(api[_-]?key|secret|token|password|passwd|client[_-]?secret|access[_-]?key)["'"'"' ]*[:=]["'"'"' ]*[A-Za-z0-9_./+=-]{12,}' \
+        && ! printf '%s' "$text" | grep -Eqi '(example|placeholder|redacted|dummy|fake|changeme|change-me|your[_-]|xxxx|<[^>]+>)'; then
+        printf 'credential-like assignment'
+    fi
+    return 0
+}
+
+file=""
+line_number=0
+while IFS= read -r line; do
+    case "$line" in
+        "+++ b/"*|"+++ i/"*)
+            file="${line#+++ ?/}"
+            line_number=0
+            ;;
+        "@@ "*)
+            new_range="${line#* +}"
+            new_range="${new_range%%,*}"
+            new_range="${new_range%% *}"
+            line_number=$((new_range - 1))
+            ;;
+        "+"*)
+            line_number=$((line_number + 1))
+            [ -z "$file" ] && continue
+            rule="$(secret_rule "${line#+}")"
+            if [ -n "$rule" ]; then
+                problem "possible $rule at $file:$line_number (staged line hidden)"
+            fi
+            ;;
+    esac
+done < <(git diff --cached --unified=0 --no-color --no-ext-diff)
+
+# --- Bash syntax -----------------------------------------------------------
+# Every staged shell script is checked from its index blob, so a partially
+# staged edit cannot pass on the working-tree copy.
+shell_index=0
+for path in "${staged[@]}"; do
+    is_shell=0
+    case "$path" in
+        *.sh|script/gliff-ssh/*) is_shell=1 ;;
+    esac
+    if [ "$is_shell" -eq 0 ]; then
+        first_line="$(git show ":$path" 2>/dev/null | sed -n '1p' || true)"
+        case "$first_line" in
+            '#!'*bash*|'#!'*/sh|'#!'*' sh'*) is_shell=1 ;;
+        esac
+    fi
+    [ "$is_shell" -eq 1 ] || continue
+    shell_index=$((shell_index + 1))
+    target="$work/script-$shell_index.sh"
+    git show ":$path" >"$target"
+    if ! bash -n "$target"; then
+        problem "bash syntax: $path"
+    fi
+done
+
+# --- Unit tests ------------------------------------------------------------
+# Run the staged test modules directly. A change to the receiver, tray, or a
+# helper script runs the full discovery command documented in AGENTS.md.
+# PRE_COMMIT_UNITTEST_TARGETS can narrow a manual run, for example:
+#   PRE_COMMIT_UNITTEST_TARGETS='script/test_presets.py' git hook run pre-commit
+test_targets=()
+run_all_tests=0
+for path in "${staged[@]}"; do
+    case "$path" in
+        script/test_*.py) test_targets+=("$path") ;;
+        peer/*.py|omarchy/*.py|script/*.py) run_all_tests=1 ;;
+    esac
+done
+
+if [ -n "${PRE_COMMIT_UNITTEST_TARGETS:-}" ]; then
+    read -r -a test_targets <<<"$PRE_COMMIT_UNITTEST_TARGETS"
+fi
+
+if [ "$run_all_tests" -eq 1 ]; then
+    note "running the full Python unit-test suite"
+    if ! python3 -B -m unittest discover -s script -p 'test_*.py'; then
+        problem "unit tests failed"
+    fi
+elif [ "${#test_targets[@]}" -gt 0 ]; then
+    note "running ${#test_targets[@]} staged test module(s)"
+    if ! python3 -B -m unittest "${test_targets[@]}"; then
+        problem "unit tests failed"
+    fi
+else
+    note "no Python changes; unit tests skipped"
+fi
+
+if [ "$status" -ne 0 ]; then
+    printf 'pre-commit: checks failed; commit aborted.\n' >&2
+    exit 1
+fi
+note "all checks passed"
