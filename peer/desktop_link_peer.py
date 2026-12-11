@@ -29,7 +29,7 @@ from urllib.parse import urljoin, urlsplit
 import uuid
 
 VERSION = 1
-INPUT_UNIT = os.environ.get("HANDOFF_FOX_INPUT_UNIT", "citadel-waynergy.service")
+DEFAULT_INPUT_UNIT = "citadel-waynergy.service"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "desktop-link/projects.json"
 MAX_REQUEST = 420_000
 MAX_OUTPUT = 48_000
@@ -2100,15 +2100,100 @@ def geometry_from_monitors(monitors):
     }
 
 
+def user_command(arguments, timeout):
+    """Run a user-session command read-only and treat a missing tool as an empty answer."""
+    try:
+        return subprocess.run(
+            arguments, capture_output=True, text=True, timeout=timeout,
+            env=graphical_environment(), check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def input_unit():
+    """Pick the machine's input unit, so a differently named package still works.
+
+    The override wins, then the exact unit this project ships, then any other
+    running user service with "waynergy" in its name. The fallback keeps the
+    old constant for machines where systemd cannot answer.
+    """
+    override = os.environ.get("HANDOFF_FOX_INPUT_UNIT", "").strip()
+    if override:
+        return override
+    listed = user_command(
+        ("systemctl", "--user", "list-units", "--type=service", "--state=running",
+         "--no-legend", "--plain"),
+        timeout=4,
+    )
+    running = []
+    if listed is not None and listed.returncode == 0:
+        for line in listed.stdout.splitlines():
+            fields = line.split()
+            if fields:
+                running.append(fields[0])
+    if DEFAULT_INPUT_UNIT in running:
+        return DEFAULT_INPUT_UNIT
+    for unit in running:
+        if "waynergy" in unit.lower():
+            return unit
+    return DEFAULT_INPUT_UNIT
+
+
+def input_socket(pid):
+    """Whether an established 24800 connection belongs to waynergy or the unit."""
+    sockets = user_command(
+        ("ss", "-Htnp", "state", "established", "dport = :24800"), timeout=3,
+    )
+    if sockets is None or sockets.returncode != 0:
+        return False
+    for line in sockets.stdout.splitlines():
+        if "waynergy" in line:
+            return True
+        if pid is not None and f"pid={pid}," in line:
+            return True
+    return False
+
+
+def waynergy_running():
+    """Whether a waynergy process exists, by exact name first and then by command line."""
+    exact = user_command(("pgrep", "-x", "waynergy"), timeout=3)
+    if exact is not None and exact.returncode == 0 and exact.stdout.strip():
+        return True
+    fuzzy = user_command(("pgrep", "-af", "waynergy"), timeout=3)
+    return fuzzy is not None and fuzzy.returncode == 0 and bool(fuzzy.stdout.strip())
+
+
+def input_health():
+    """Report the input service without secrets or file paths.
+
+    When systemctl is missing or cannot answer this still returns ok:true with
+    active false, so a caller can tell "not running" from a broken receiver.
+    """
+    unit = input_unit()
+    shown = user_command(
+        ("systemctl", "--user", "show", "-p", "ActiveState", "-p", "MainPID", "--", unit),
+        timeout=4,
+    )
+    active, pid = False, None
+    if shown is not None and shown.returncode == 0:
+        fields = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
+        active = fields.get("ActiveState") == "active"
+        value = fields.get("MainPID", "")
+        if value.isdecimal() and int(value) > 0:
+            pid = int(value)
+    return {"unit": unit, "active": active, "mainPID": pid,
+            "socket": input_socket(pid), "waynergy": waynergy_running()}
+
+
 def reconnect_input():
     """Restart the Linux input client after a half-open TLS session."""
     if sys.platform != "linux":
         raise RequestError("Mouse and keyboard sharing is only available on Linux.")
-    completed = subprocess.run(
-        ("systemctl", "--user", "restart", "--", INPUT_UNIT),
-        capture_output=True, text=True, timeout=15, env=graphical_environment(), check=False,
+    completed = user_command(
+        ("systemctl", "--user", "restart", "--", input_unit()), timeout=15,
     )
-    if completed.returncode:
+    if completed is None or completed.returncode:
         raise RequestError("Could not reconnect mouse and keyboard sharing.")
     return {}
 
@@ -2200,6 +2285,8 @@ def request(payload):
         return reply
     if action == "input-geometry":
         return input_geometry()
+    if action == "input-health":
+        return input_health()
     if action == "input-reconnect":
         return reconnect_input()
     if action == "open-link":
