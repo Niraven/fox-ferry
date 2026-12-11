@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Handoff Fox
+Name=Fox Ferry
 Comment=Check and control the MacBook keyboard and trackpad connection
 Exec=desktop-link
 Icon=io.github.niraven.handofffox

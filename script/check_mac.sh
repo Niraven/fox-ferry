@@ -13,8 +13,11 @@ swiftc -parse-as-library "$source/LinuxJobs.swift" \
 swiftc -parse-as-library "$source"/{FoxDesign,PeerClient,LinuxJobs,Handoff,RemoteDesktop}.swift \
     script/ConnectionChecks.swift -o "$check_dir/connection"
 "$check_dir/connection"
-swiftc -parse-as-library "$source"/{Handoff,TransferInbox,ClipboardSync,ClipboardTransfer,PeerClient,LinuxJobs}.swift \
+swiftc -parse-as-library "$source"/{Handoff,TransferInbox,PortHandoff,ClipboardSync,ClipboardTransfer,PeerClient,LinuxJobs}.swift \
     script/TransferInboxChecks.swift -o "$check_dir/transfer"
+swiftc -parse-as-library "$source"/{PortHandoff,PeerDiscovery,PeerClient,LinuxJobs,Handoff}.swift \
+    script/PortHandoffChecks.swift -o "$check_dir/port-handoff"
+"$check_dir/port-handoff"
 swiftc -parse-as-library "$source/PreferenceMigration.swift" \
     script/PreferenceMigrationChecks.swift -o "$check_dir/preferences"
 "$check_dir/preferences"
@@ -25,3 +28,9 @@ swiftc -parse-as-library "$source"/{InputService,InputLayout,PeerClient,Handoff,
 swiftc -parse-as-library "$source"/{InputService,InputLayout,InputDiagnostics,PeerClient,Handoff,LinuxJobs}.swift \
     script/InputDiagnosticsChecks.swift -o "$check_dir/input-diagnostics"
 "$check_dir/input-diagnostics"
+swiftc -swift-version 6 -parse-as-library "$source/FileDropSupport.swift" \
+    script/FileDropChecks.swift -o "$check_dir/file-drop"
+"$check_dir/file-drop"
+swiftc -parse-as-library "$source"/{FoxDesign,PeerClient,LinuxJobs,Handoff,RemoteDesktop,EdgeDropShelf}.swift \
+    script/EdgeDropShelfChecks.swift -o "$check_dir/edge-drop"
+"$check_dir/edge-drop"

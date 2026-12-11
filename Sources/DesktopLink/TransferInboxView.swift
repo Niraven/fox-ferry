@@ -4,6 +4,7 @@ import SwiftUI
 struct TransferInboxView: View {
     @ObservedObject var inbox: HandoffInbox
     let address: String?
+    let receivingPeer: String?
     @State private var discardCandidate: HandoffTransfer?
     @State private var expanded = false
     @Environment(\.colorScheme) private var scheme
@@ -53,6 +54,7 @@ struct TransferInboxView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Transfer inbox, \(transfers.count) items")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("transfer-inbox")
 
             if expanded {
@@ -90,7 +92,7 @@ struct TransferInboxView: View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: transfer.direction == .incoming ? "arrow.down.circle" : "arrow.up.circle")
                 .foregroundStyle(palette.textTertiary)
-                .accessibilityLabel(transfer.direction == .incoming ? "Received" : "Sent")
+                .accessibilityLabel(transfer.direction == .incoming ? "From Linux" : "To Linux")
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(transfer.title)
@@ -104,6 +106,14 @@ struct TransferInboxView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .foregroundStyle(palette.textTertiary)
+                if transfer.direction == .incoming, transfer.status == .retry || transfer.status == .queued {
+                    Text(receivingPeer == transfer.address
+                         ? "Fox Ferry retries while the item is pending on Linux."
+                         : "To retry, enable receiving from this device in Check connection.")
+                        .font(.caption)
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let error = transfer.error {
                     Text(error)
                         .font(.system(size: 10))
@@ -122,10 +132,9 @@ struct TransferInboxView: View {
     private func actions(_ transfer: HandoffTransfer) -> some View {
         HStack(spacing: 6) {
             if transfer.status == .retry || transfer.status == .queued {
-                Button("Retry") { Task { await inbox.retry(transfer) } }
-                    .buttonStyle(FoxSecondaryButtonStyle(compact: true))
-                    .disabled(transfer.direction == .incoming)
                 if transfer.direction == .outgoing {
+                    Button("Retry") { Task { await inbox.retry(transfer) } }
+                        .buttonStyle(FoxSecondaryButtonStyle(compact: true))
                     Button("Discard") { discardCandidate = transfer }
                         .buttonStyle(FoxSecondaryButtonStyle(compact: true))
                 }
@@ -134,7 +143,7 @@ struct TransferInboxView: View {
                     Button("Open") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
                         .buttonStyle(FoxSecondaryButtonStyle(compact: true))
                     Button("Show") {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                        Task { await inbox.reveal(transfer) }
                     }
                     .buttonStyle(FoxSecondaryButtonStyle(compact: true))
                 } else if transfer.item.kind == "file" {
@@ -153,7 +162,7 @@ struct TransferInboxView: View {
         case .delivered: tone = palette.success
         case .retry: tone = palette.warning
         }
-        return Text(transfer.status == .sending ? "Sending…" : transfer.status.label)
+        return Text(transfer.status.label)
             .font(.system(size: 10, weight: .medium))
             .foregroundStyle(tone)
             .padding(.horizontal, 6)

@@ -42,14 +42,20 @@ struct QuickActions: View {
                     .buttonStyle(FoxPrimaryButtonStyle())
                     .disabled(desktop.opening)
                 }
-                if enteringLink {
-                    linkRow
-                } else {
-                    sendRow
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Send to \(model.selectedName)")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                        .accessibilityAddTraits(.isHeader)
+                    if enteringLink {
+                        linkRow
+                    } else {
+                        sendRow
+                    }
+                    FoxTransferFeedback(inbox: inbox, address: model.selected, device: model.selectedName,
+                                        busy: model.running != nil)
                 }
                 lastProject
-                FoxTransferFeedback(inbox: inbox, address: model.selected, device: model.selectedName,
-                                    busy: model.running != nil)
                 if model.selected == input.inputPeerAddress, input.status?.connected == false,
                    let diagnostic = input.diagnostic {
                     Text(diagnostic.title).font(.system(size: 11)).foregroundStyle(palette.textSecondary)
@@ -96,15 +102,17 @@ struct QuickActions: View {
                     FoxStatusLine(reachability: model.reachability(for: target), compact: true)
                 }
                 if targetingFile, let target = model.selected {
-                    Text("Drop to send to \(model.deviceName(target))")
+                    Text("Drop to send to \(model.deviceName(target)) · \(model.volumeName(model.sendVolume))")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.accent)
                         .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
-            Button(model.selected == nil ? "Pair…" : "All controls", action: workbench)
-                .buttonStyle(FoxSecondaryButtonStyle(compact: true))
+            if model.selected != nil {
+                Button("All controls", action: workbench)
+                    .buttonStyle(FoxSecondaryButtonStyle(compact: true))
+            }
         }
         .contentShape(Rectangle())
         .dropDestination(for: URL.self) { items, _ in model.acceptFileDrop(items) } isTargeted: { value in
@@ -125,6 +133,15 @@ struct QuickActions: View {
             .disabled(model.running != nil)
             Spacer(minLength: 0)
             Menu {
+                if model.volumes.count > 1 {
+                    Picker("File destination", selection: Binding(
+                        get: { model.sendVolume },
+                        set: { model.setSendVolume($0) }
+                    )) {
+                        ForEach(model.volumes) { volume in Text(volume.name).tag(volume.id) }
+                    }
+                    Divider()
+                }
                 Button("Send screenshot…") { model.chooseFile(imagesOnly: true) }
                 Button("Choose receive folder…") { model.chooseReceiveFolder() }
                 Divider()

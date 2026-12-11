@@ -1,8 +1,9 @@
-# Handoff Fox contributor instructions
+# Fox Ferry contributor instructions
 
 ## Choose the right surface
 
 - Product direction and scope decisions → [Vision](VISION.md). Roadmap and acceptance criteria → [Roadmap](docs/ROADMAP.md).
+- Shared vocabulary and the module behind each term → [Glossary](docs/GLOSSARY.md). Use its names in UI copy and documentation.
 - Setup, supported environments, and permissions → [Setup](docs/SETUP.md).
 - Builds, runtime checks, and upstream updates → [Development](docs/DEVELOPMENT.md).
 - Mac menu bar and Quick Actions → `Sources/DesktopLink/`. Linux tray → `omarchy/desktop_link.py`. SSH receiver and transfer receipts → `peer/desktop_link_peer.py`.

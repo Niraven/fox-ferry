@@ -92,22 +92,59 @@ enum InputService {
         try layoutFile().layout
     }
 
-    static func setLayout(_ edge: InputEdge) throws -> InputLayout {
+    static func setLayout(_ edge: InputEdge, on address: String?) throws -> InputLayout {
         let file = try layoutFile()
-        let updated = file.layout.setting(edge)
-        guard updated != file.text else { return file.layout }
+        let updated = try configuredText(edge, file: file, address: address)
+        return try commit(updated, file: file).layout
+    }
+
+    /// Fetch Linux edge spans and rewrite the saved links. Restarts Deskflow only when the file bytes change.
+    static func realign(on address: String) -> (layout: InputLayout?, restartedServer: Bool) {
+        guard let file = try? layoutFile() else { return (nil, false) }
+        guard let updated = try? configuredText(file.layout.edge, file: file, address: address) else {
+            return (file.layout, false)
+        }
+        if updated == file.text { return (file.layout, false) }
+        do {
+            return try commit(updated, file: file)
+        } catch InputLayout.LayoutError.reloadFailed {
+            return (nil, true)
+        } catch {
+            return (file.layout, false)
+        }
+    }
+
+    static func kickstartServer() -> Bool {
+        run("/bin/launchctl", ["kickstart", "-k", "\(domain)/\(server)"]).code == 0
+    }
+
+    private static func configuredText(_ edge: InputEdge, file: LayoutFile, address: String?) throws -> String {
+        let linked: String
+        if let address, let geometry = inputGeometry(on: address) {
+            linked = file.layout.rewritingLinks(edge, geometry: geometry)
+        } else {
+            // A missing geometry reply must not wipe a hand-written range.
+            linked = file.layout.setting(edge)
+        }
+        // Relative deltas drift even when the Linux span is unknown.
+        return try InputLayout(text: linked, mac: file.mac).disablingRelativeMouseMoves()
+    }
+
+    private static func inputGeometry(on address: String) -> InputGeometry? {
+        guard let reply = try? PeerClient.request(PeerRequest(action: "input-geometry"), on: address),
+              let leftStart = reply.leftStart, let leftEnd = reply.leftEnd,
+              let rightStart = reply.rightStart, let rightEnd = reply.rightEnd,
+              let width = reply.width, let height = reply.height else { return nil }
+        return InputGeometry(leftStart: leftStart, leftEnd: leftEnd, rightStart: rightStart, rightEnd: rightEnd,
+                             width: width, height: height)
+    }
+
+    private static func commit(_ updated: String, file: LayoutFile) throws -> (layout: InputLayout, restartedServer: Bool) {
+        guard updated != file.text else { return (file.layout, false) }
         let next = try InputLayout(text: updated, mac: file.mac)
         let pidBefore = pid(of: server)
         let target = "\(domain)/\(server)"
-        func write(_ content: String) throws {
-            let temporary = file.url.deletingLastPathComponent().appendingPathComponent(".fox-\(UUID())")
-            let manager = FileManager.default
-            guard manager.createFile(atPath: temporary.path, contents: Data(content.utf8),
-                                     attributes: [.posixPermissions: file.permissions]) else { throw CocoaError(.fileWriteUnknown) }
-            defer { try? manager.removeItem(at: temporary) }
-            guard rename(temporary.path, file.url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        }
-        try write(updated)
+        try write(updated, file: file)
         if let pidBefore {
             let restart = run("/bin/launchctl", ["kickstart", "-k", target])
             var reloaded = false
@@ -121,16 +158,33 @@ enum InputService {
                 }
             }
             if !reloaded {
-                try write(file.text)
+                try write(file.text, file: file)
                 _ = run("/bin/launchctl", ["kickstart", "-k", target])
                 throw InputLayout.LayoutError.reloadFailed
             }
+            return (next, true)
         }
-        return next
+        return (next, false)
     }
 
-    private static func layoutFile() throws -> (url: URL, mac: String, text: String,
-                                                 permissions: NSNumber, layout: InputLayout) {
+    private static func write(_ content: String, file: LayoutFile) throws {
+        let temporary = file.url.deletingLastPathComponent().appendingPathComponent(".fox-\(UUID())")
+        let manager = FileManager.default
+        guard manager.createFile(atPath: temporary.path, contents: Data(content.utf8),
+                                 attributes: [.posixPermissions: file.permissions]) else { throw CocoaError(.fileWriteUnknown) }
+        defer { try? manager.removeItem(at: temporary) }
+        guard rename(temporary.path, file.url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    private struct LayoutFile {
+        let url: URL
+        let mac: String
+        let text: String
+        let permissions: NSNumber
+        let layout: InputLayout
+    }
+
+    private static func layoutFile() throws -> LayoutFile {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let folder = home.appendingPathComponent("Library/Deskflow", isDirectory: true).resolvingSymlinksInPath()
         let settings = folder.appendingPathComponent("Deskflow.conf")
@@ -155,7 +209,8 @@ enum InputService {
               let size = attributes[.size] as? NSNumber, size.intValue < 65_536,
               let permissions = attributes[.posixPermissions] as? NSNumber else { throw unsupported }
         let text = try String(contentsOf: url, encoding: .utf8)
-        return (url, mac, text, permissions, try InputLayout(text: text, mac: mac))
+        return LayoutFile(url: url, mac: mac, text: text, permissions: permissions,
+                          layout: try InputLayout(text: text, mac: mac))
     }
 
     static func runningPID(in description: String) -> String? {
@@ -217,7 +272,7 @@ enum InputService {
     static func pause() -> String? {
         let result = run("/bin/launchctl", ["bootout", "\(domain)/\(server)"])
         return result.code == 0 || pid(of: server) == nil
-            ? nil : "macOS could not pause Deskflow."
+            ? nil : "Fox Ferry couldn’t pause mouse and keyboard sharing."
     }
 
     static func resume() -> String? {

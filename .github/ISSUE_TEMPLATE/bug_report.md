@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Something in Handoff Fox did not work on your two machines
+about: Something in Fox Ferry did not work on your two machines
 title: ""
 labels: ""
 assignees: ""
@@ -13,7 +13,7 @@ The preview connects in four steps. Pick the first one that did not pass, then p
 - [ ] Network — the Mac could not reach the Linux address
 - [ ] Host trust — the SSH host key was unknown, changed, or did not verify
 - [ ] Key sign-in — SSH reached the host but the account refused the key
-- [ ] Receiver — SSH worked but the Handoff Fox receiver failed, was missing, or returned an error
+- [ ] Receiver — SSH worked but the Fox Ferry receiver failed, was missing, or returned an error
 
 **Your setup**
 
@@ -22,7 +22,7 @@ The preview connects in four steps. Pick the first one that did not pass, then p
 - Gliff installed on Linux: yes / no / not using Open Desktop
 - LAN, Tailscale, or another SSH route
 - How the Linux host is reached: a saved SSH alias, `user@hostname`, or a jump host
-- Handoff Fox version or commit
+- Fox Ferry version or commit
 
 **What you tried**
 

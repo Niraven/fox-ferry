@@ -1,6 +1,6 @@
 ---
 name: Preview feedback
-about: Tell us how Handoff Fox worked across your two devices
+about: Tell us how Fox Ferry worked across your two devices
 title: "[Preview] "
 ---
 

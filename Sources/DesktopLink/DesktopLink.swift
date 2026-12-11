@@ -22,6 +22,9 @@ final class LinkModel: ObservableObject {
     private var readingLayout = false
     private var savingLayout = false
     private var nextInputCheck: TimeInterval = 0
+    private var displayRealignTask: Task<Void, Never>?
+    private var ignoringDisplayChanges = false
+    private var displayChangePending = false
 
     func refresh() async {
         guard !updating else { return }
@@ -48,28 +51,83 @@ final class LinkModel: ObservableObject {
         } catch {
             layout = nil
             layoutFeedback = (error as? InputLayout.LayoutError)?.localizedDescription
-                ?? "Couldn’t read the Deskflow layout."
+                ?? "Couldn’t read the mouse layout."
         }
     }
 
     func setLayout(_ edge: InputEdge) async {
-        guard !updating, !readingLayout else { return }
+        guard !updating, !readingLayout, !savingLayout else { return }
+        let address = inputPeerAddress
         updating = true
         savingLayout = true
         layoutFeedback = "Applying mouse layout…"
         do {
             layout = try await Task.detached(priority: .userInitiated) {
-                try InputService.setLayout(edge)
+                try InputService.setLayout(edge, on: address)
             }.value
             layoutFeedback = nil
             recovery = InputRecovery()
         } catch {
             layoutFeedback = (error as? InputLayout.LayoutError)?.localizedDescription
-                ?? "Couldn’t read or save the Deskflow layout."
+                ?? "Couldn’t read or save the mouse layout."
         }
         savingLayout = false
         updating = false
         await refresh()
+    }
+
+    /// Display bursts settle for 0.4s, then the links file is realigned. Kickstart once so a newly
+    /// connected display is measured, and ignore the echo so Deskflow is not restarted in a loop.
+    func displayParametersChanged() {
+        guard inputPeerAddress != nil else { return }
+        if ignoringDisplayChanges {
+            displayChangePending = true
+            return
+        }
+        displayRealignTask?.cancel()
+        displayRealignTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self else { return }
+            await self.realignAfterDisplayChange(kickstart: true)
+        }
+    }
+
+    private func realignAfterDisplayChange(kickstart: Bool) async {
+        guard let address = inputPeerAddress else { return }
+        while savingLayout || readingLayout || updating {
+            try? await Task.sleep(for: .milliseconds(400))
+            if Task.isCancelled {
+                ignoringDisplayChanges = false
+                return
+            }
+        }
+        ignoringDisplayChanges = true
+        displayChangePending = false
+        savingLayout = true
+        let result = await Task.detached(priority: .utility) {
+            InputService.realign(on: address)
+        }.value
+        if let layout = result.layout {
+            self.layout = layout
+            self.layoutFeedback = nil
+        }
+        if kickstart, !result.restartedServer {
+            _ = await Task.detached(priority: .utility) { InputService.kickstartServer() }.value
+        }
+        savingLayout = false
+        try? await Task.sleep(for: .seconds(1))
+        if Task.isCancelled {
+            ignoringDisplayChanges = false
+            displayChangePending = false
+            return
+        }
+        let pending = displayChangePending
+        displayChangePending = false
+        if pending, kickstart {
+            await realignAfterDisplayChange(kickstart: false)
+        } else {
+            ignoringDisplayChanges = false
+        }
     }
 
     private func update(pause: Bool? = nil) async {
@@ -165,12 +223,14 @@ final class LinkController: NSObject, NSApplicationDelegate {
     private var quickWindow: NSPanel?
     private let inbox = HandoffInbox()
     private let notifier = FoxNotifier()
+    private var edgeDropShelf: EdgeDropShelfController?
     private var announcedJobs = Set<String>()
     private let desktop = RemoteDesktop()
     private var hotkey: EventHotKeyRef?
     private var hotkeyHandler: EventHandlerRef?
     private var wakeObserver: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
     private lazy var menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var refreshLoop: Task<Void, Never>?
     private var observations = Set<AnyCancellable>()
@@ -185,20 +245,38 @@ final class LinkController: NSObject, NSApplicationDelegate {
             clipboardSync: clipboardSync,
             desktop: desktop,
             inbox: inbox,
+            portForwards: inbox.portForwards,
             close: { [weak self] in self?.popover.performClose(nil) },
             workbench: { [weak self] in self?.showWorkbench() }
         ))
         panel.sizingOptions = [.preferredContentSize]
         popover.contentViewController = panel
         if let button = menuItem.button {
-            button.setAccessibilityLabel("Handoff Fox")
+            button.setAccessibilityLabel("Fox Ferry")
             button.target = self
             button.action = #selector(toggle)
+            button.addSubview(StatusBarDropOverlay(button: button) { [weak self] urls in
+                guard let self else { return false }
+                let accepted = self.workbenchModel.acceptFileDrop(urls)
+                self.showPopover(prewarm: false)
+                return accepted
+            })
         }
         redraw()
+        edgeDropShelf = EdgeDropShelfController(
+            onDrop: { [weak self] urls in
+                guard let self else { return false }
+                let accepted = self.workbenchModel.acceptFileDrop(urls)
+                self.showPopover(prewarm: false)
+                return accepted
+            },
+            targetName: { [weak self] in self?.workbenchModel.selectedName ?? "Linux" }
+        )
+        updateEdgeShelf(selected: workbenchModel.selected, layout: model.layout)
+        if model.inputPeerAddress != nil { Task { await model.loadLayout() } }
         model.$status.sink { [weak self] value in
             guard let self else { return }
-            self.menuItem.button?.toolTip = self.model.inputPeerAddress.flatMap { _ in value?.title } ?? "Handoff Fox"
+            self.menuItem.button?.toolTip = self.model.inputPeerAddress.flatMap { _ in value?.title } ?? "Fox Ferry"
             self.updateClipboard(inputConnected: value?.connected == true, desktopHost: self.desktop.activeHost,
                                  selected: self.workbenchModel.selected)
         }.store(in: &observations)
@@ -215,6 +293,17 @@ final class LinkController: NSObject, NSApplicationDelegate {
             self.updateClipboard(inputConnected: self.model.status?.connected == true, desktopHost: self.desktop.activeHost,
                                  selected: address)
         }.store(in: &observations)
+        workbenchModel.$selected.removeDuplicates().sink { [weak self] address in
+            guard let self else { return }
+            self.updateEdgeShelf(selected: address, layout: self.model.layout)
+        }.store(in: &observations)
+        model.$layout.sink { [weak self] layout in
+            guard let self else { return }
+            self.updateEdgeShelf(selected: self.workbenchModel.selected, layout: layout)
+        }.store(in: &observations)
+        workbenchModel.$selected.removeDuplicates().dropFirst().sink { [weak self] _ in
+            self?.inbox.portForwards.stopAll()
+        }.store(in: &observations)
         workbenchModel.$receivingPeer.removeDuplicates().sink { [weak self] address in
             self?.startInbox(for: address)
         }.store(in: &observations)
@@ -223,7 +312,15 @@ final class LinkController: NSObject, NSApplicationDelegate {
             self?.redraw()
         }.store(in: &observations)
         workbenchModel.$reachability.dropFirst().sink { [weak self] _ in
-            self?.redraw()
+            guard let self else { return }
+            self.redraw()
+            self.updateClipboard(inputConnected: self.model.status?.connected == true,
+                                 desktopHost: self.desktop.activeHost, selected: self.workbenchModel.selected)
+        }.store(in: &observations)
+        workbenchModel.$clipboardModes.dropFirst().sink { [weak self] _ in
+            guard let self else { return }
+            self.updateClipboard(inputConnected: self.model.status?.connected == true,
+                                 desktopHost: self.desktop.activeHost, selected: self.workbenchModel.selected)
         }.store(in: &observations)
         model.$hop.dropFirst().sink { [weak self] _ in
             guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
@@ -248,7 +345,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         notifier.prepare()
         inbox.fileDeliveries.sink { [weak self] transfer in
             guard let self, self.notificationsEnabled else { return }
-            self.notifier.post("Delivered", "\(transfer.title) landed on \(self.workbenchModel.selectedName).")
+            self.notifier.post("Delivered", "\(transfer.title) landed on \(self.workbenchModel.deviceName(transfer.address)).")
         }.store(in: &observations)
         inbox.$lastReceived.compactMap { $0 }.sink { [weak self] message in
             guard let self, self.notificationsEnabled else { return }
@@ -282,6 +379,13 @@ final class LinkController: NSObject, NSApplicationDelegate {
                 await self.desktop.recoverAfterWake()
             }
         }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.model.displayParametersChanged()
+            }
+        }
         if CommandLine.arguments.contains("--workbench") { showWorkbench() }
         if CommandLine.arguments.contains("--quick-actions") { showQuickActions() }
     }
@@ -294,17 +398,37 @@ final class LinkController: NSObject, NSApplicationDelegate {
     @objc func toggle() {
         if popover.isShown {
             popover.performClose(nil)
-        } else if let button = menuItem.button {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            Task { await model.loadActivity() }
-            Task { await workbenchModel.prewarm() }
+        } else {
+            showPopover()
         }
+    }
+
+    private func showPopover(prewarm: Bool = true) {
+        guard !popover.isShown, let button = menuItem.button else { return }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        Task { await model.loadActivity() }
+        if prewarm { Task { await workbenchModel.prewarm() } }
     }
 
     private func updateClipboard(inputConnected: Bool, desktopHost: String?, selected: String?) {
         let sameInput = selected != nil && selected == model.inputPeerAddress && inputConnected
         let sameDesktop = selected != nil && selected == desktopHost
-        clipboardSync.setTarget(selected, connected: sameInput || sameDesktop)
+        let headlessReachable = selected.map { address in
+            workbenchModel.clipboardModes[address] == "headless" && workbenchModel.reachability(for: address) == .reachable
+        } ?? false
+        clipboardSync.setTarget(selected, connected: sameInput || sameDesktop || headlessReachable)
+    }
+
+    /// Keep the edge drop shelf on the edge the mouse layout already crosses.
+    /// Without a configured layout it still offers the right edge, and it stays
+    /// off entirely while no Linux device is paired.
+    private func updateEdgeShelf(selected: String?, layout: InputLayout?) {
+        guard let shelf = edgeDropShelf else { return }
+        guard selected != nil else {
+            shelf.activeEdge = nil
+            return
+        }
+        shelf.activeEdge = layout?.edge == .left ? .left : .right
     }
 
     private func startInbox(for address: String?) {
@@ -341,12 +465,15 @@ final class LinkController: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        inbox.portForwards.stopAll()
+        edgeDropShelf?.stop()
         desktop.disconnect()
         refreshLoop?.cancel()
         if let hotkey { UnregisterEventHotKey(hotkey) }
         if let hotkeyHandler { RemoveEventHandler(hotkeyHandler) }
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
     }
 
     private func showWorkbench() {
@@ -358,7 +485,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered, defer: false
             )
-            window.title = "Handoff Fox"
+            window.title = "Fox Ferry"
             window.contentMinSize = NSSize(width: 530, height: 410)
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(rootView: Workbench(model: workbenchModel, clipboardSync: clipboardSync, inbox: inbox, desktop: desktop, input: model))
@@ -378,7 +505,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         if quickWindow == nil {
             let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 332, height: 198),
                                  styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
-            window.title = "Handoff Fox Quick Actions"
+            window.title = "Fox Ferry Quick Actions"
             window.isReleasedWhenClosed = false
             window.isFloatingPanel = true
             window.hidesOnDeactivate = false
@@ -417,7 +544,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         image.isTemplate = true
         menuItem.button?.image = image
         menuItem.button?.toolTip = workbenchModel.selected == nil
-            ? "Handoff Fox"
+            ? "Fox Ferry"
             : "\(workbenchModel.selectedName) · \(reachability.summary)"
         menuItem.button?.setAccessibilityValue(reachability.summary)
     }
@@ -430,6 +557,7 @@ struct LinkPanel: View {
     @ObservedObject var clipboardSync: ClipboardSync
     @ObservedObject var desktop: RemoteDesktop
     @ObservedObject var inbox: HandoffInbox
+    @ObservedObject var portForwards: PortForwardManager
     let close: () -> Void
     let workbench: () -> Void
 
@@ -440,6 +568,7 @@ struct LinkPanel: View {
     @State private var jobsReachable: Bool?
     @State private var pairingAddress = ""
     @State private var pairing = false
+    @State private var discoveredPeers: [PeerDiscovery.Candidate] = []
     @State private var enteringLink = false
     @State private var showsInputLayout = false
     @State private var link = ""
@@ -458,8 +587,10 @@ struct LinkPanel: View {
 
     private var noticeLine: (text: String, symbol: String, tone: Color)? {
         if let error = devices.error { return (error, "exclamationmark.circle", palette.danger) }
+        if let running = devices.running { return (running, "hourglass", palette.textSecondary) }
         if let message = desktop.message { return (message, "display.trianglebadge.exclamationmark", palette.warning) }
         if let feedback = devices.clipboardFeedback { return (feedback, "clipboard", palette.textSecondary) }
+        if let notice = devices.notice { return (notice, "checkmark.circle", palette.textSecondary) }
         return nil
     }
 
@@ -480,6 +611,7 @@ struct LinkPanel: View {
                 if showsJobs { jobActivity }
                 if showsAgents, !devices.agentsUnavailable { agentRow }
             }
+            activeForwardRows
             if let line = noticeLine {
                 Label(line.text, systemImage: line.symbol)
                     .font(.system(size: 11))
@@ -533,7 +665,7 @@ struct LinkPanel: View {
             FoxCompanion(attentive: targetingFile, reaction: reaction)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(devices.selected.map { devices.deviceName($0) } ?? "Handoff Fox")
+                Text(devices.selected.map { devices.deviceName($0) } ?? "Fox Ferry")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
@@ -618,7 +750,7 @@ struct LinkPanel: View {
             }
             Divider()
             Button("All controls…", action: workbench)
-            Button("Quit Handoff Fox") { NSApp.terminate(nil) }
+            Button("Quit Fox Ferry") { NSApp.terminate(nil) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .semibold))
@@ -635,7 +767,7 @@ struct LinkPanel: View {
 
     private var firstRun: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Pair the Linux computer you already reach over SSH. After that it is one click.")
+            Text("Enter the same address you use to sign in to Linux with an SSH key.")
                 .font(.system(size: 12))
                 .foregroundStyle(palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -645,6 +777,7 @@ struct LinkPanel: View {
                 .accessibilityLabel("SSH address")
                 .onSubmit(pair)
                 .onChange(of: pairingAddress) { _, _ in devices.clearPairingError() }
+            discoveredPeerRows
             Button(pairing ? "Pairing…" : "Pair Linux") { pair() }
                 .buttonStyle(FoxPrimaryButtonStyle())
                 .disabled(pairing || !PeerClient.validAddress(trimmedPair))
@@ -655,7 +788,7 @@ struct LinkPanel: View {
                 .buttonStyle(FoxSecondaryButtonStyle(compact: true))
                 .disabled(devices.checkingPreflight)
             }
-            if let check = devices.preflight, check.steps.contains(where: { $0.state != .ready }) {
+            if let check = devices.preflight, devices.preflightAddress == trimmedPair {
                 FoxChecklist(steps: check.steps)
                     .padding(.top, 1)
             }
@@ -675,35 +808,102 @@ struct LinkPanel: View {
         .padding(11)
         .foxCard()
         .onAppear { pairFocused = true }
+        .task {
+            let candidates = await PeerDiscovery.discover()
+            if !Task.isCancelled { discoveredPeers = candidates }
+        }
+    }
+
+    @ViewBuilder private var discoveredPeerRows: some View {
+        if !discoveredPeers.isEmpty {
+            Text("Discovered SSH addresses")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(palette.textSecondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(discoveredPeers) { peer in
+                        Button {
+                            pairingAddress = peer.address
+                            pairFocused = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "desktopcomputer")
+                                Text(peer.name).lineLimit(1)
+                                if peer.address != peer.name {
+                                    Text(peer.address)
+                                        .foregroundStyle(palette.textTertiary)
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                }
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .buttonStyle(FoxSecondaryButtonStyle(compact: true))
+                        .help("Use \(peer.address) as the SSH address")
+                    }
+                }
+            }
+            .frame(height: CGFloat(min(discoveredPeers.count, 3)) * 27)
+            .disabled(pairing)
+        }
+    }
+
+    @ViewBuilder private var activeForwardRows: some View {
+        if !portForwards.activeForwards.isEmpty {
+            VStack(alignment: .leading, spacing: 5) {
+                Label("Forwarded Linux ports", systemImage: "arrow.left.arrow.right")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(portForwards.activeForwards) { forward in
+                            HStack(spacing: 6) {
+                                Text("\(devices.deviceName(forward.address)) · :\(forward.remotePort)")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                                    .help("127.0.0.1:\(forward.localPort) on this Mac")
+                                Spacer(minLength: 0)
+                                Button("Stop") { portForwards.stop(forward.id) }
+                                    .buttonStyle(FoxSecondaryButtonStyle(compact: true))
+                                    .accessibilityLabel("Stop forwarding Linux port \(forward.remotePort)")
+                            }
+                        }
+                    }
+                }
+                .frame(height: CGFloat(min(portForwards.activeForwards.count, 3)) * 28)
+            }
+            .padding(9)
+            .foxCard(raised: false, radius: 10)
+        }
     }
 
     @ViewBuilder private var hostKeyPrompt: some View {
         VStack(alignment: .leading, spacing: 5) {
+            if let error = devices.hostKeyError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(palette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if devices.loadingHostKeys {
                 Text("Reading the host key…")
                     .font(.system(size: 10))
                     .foregroundStyle(palette.textTertiary)
             } else if devices.hostKeys.isEmpty {
-                if let error = devices.hostKeyError {
-                    Text(error)
-                        .font(.system(size: 10))
-                        .foregroundStyle(palette.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Button("Copy the fingerprint command") {
+                Button("Copy verification command") {
                     devices.copyHostVerificationCommand(for: trimmedPair)
                 }
                 .buttonStyle(FoxSecondaryButtonStyle(compact: true))
             } else {
-                Text("Compare this with the key on Linux before trusting it:")
+                Text("Compare each fingerprint with the corresponding host key on Linux before trusting this computer.")
                     .font(.system(size: 10))
                     .foregroundStyle(palette.textSecondary)
-                ForEach(devices.hostKeys.prefix(2)) { key in
+                ForEach(devices.hostKeys) { key in
                     Text("\(key.type) \(key.fingerprint)")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
                 HStack(spacing: 6) {
@@ -894,7 +1094,7 @@ struct LinkPanel: View {
             }
             .buttonStyle(.plain)
             .foxCard(raised: false, radius: 10)
-            .help("Open this job in Handoff Fox")
+            .help("Open this job in Fox Ferry")
         } else {
             Label(jobsReachable == nil ? "Checking Linux jobs…" :
                     jobsReachable == true ? "No recent Linux jobs" : "Linux job status unavailable",

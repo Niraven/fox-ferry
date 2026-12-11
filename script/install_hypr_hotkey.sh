@@ -7,7 +7,7 @@ launcher="$HOME/.local/bin/desktop-link"
 printf 'hl.bind("CTRL + ALT + J", hl.dsp.exec_cmd([["%s" --handoff]]))\n' "$launcher" > "$module"
 requirement='require("hypr.handoff-fox")'
 if ! grep -Fxq "$requirement" "$hypr/bindings.lua"; then
-    printf '\n-- Handoff Fox\n%s\n' "$requirement" >> "$hypr/bindings.lua"
+    printf '\n-- Fox Ferry\n%s\n' "$requirement" >> "$hypr/bindings.lua"
 fi
 if command -v luac >/dev/null; then
     luac -p "$module"

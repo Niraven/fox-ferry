@@ -8,8 +8,11 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
+import time
+import zipfile
 
 UNIT = os.environ.get("HANDOFF_FOX_INPUT_UNIT", "citadel-waynergy.service")
 
@@ -65,7 +68,7 @@ def read_activity():
 def control(verb):
     result = command("systemctl", "--user", verb, "--", UNIT)
     if result.returncode:
-        return f"Could not {verb} the Waynergy service."
+        return f"Could not {verb} keyboard and mouse sharing."
     return None
 
 
@@ -86,7 +89,7 @@ def open_shortcut(target):
         else:
             args = ("xdg-terminal-exec", herdr)
     else:
-        raise ValueError("Unknown Desktop Link shortcut")
+        raise ValueError("Unknown Fox Ferry shortcut")
     if shutil.which("systemd-run"):
         result = command("systemd-run", "--user", "--quiet", "--collect", "--property=Type=exec",
                          "--property=ExitType=cgroup", "--", *args)
@@ -128,10 +131,178 @@ def attention_summary(info):
     return " · ".join(reasons)
 
 
-def peer_call(*args, payload=None):
+MAX_DROP_BYTES = 10 * 1024 * 1024 * 1024
+MAX_DROP_ENTRIES = 2_000
+MAX_DROP_DEPTH = 32
+SENSITIVE_DROP_EXTENSIONS = (".pem", ".key", ".p12", ".kdbx")
+SENSITIVE_DROP_NAMES = {"credentials", "cookies"}
+DROP_NAME_BYTES = 220
+
+
+def drop_size_limit(max_bytes):
+    if max_bytes >= 2**30 and max_bytes % 2**30 == 0:
+        return f"{max_bytes // 2**30} GiB"
+    if max_bytes >= 2**20 and max_bytes % 2**20 == 0:
+        return f"{max_bytes // 2**20} MiB"
+    return f"{max_bytes} bytes"
+
+
+def archive_name(folder):
+    """Name a dropped folder's archive so the receiver accepts the filename."""
+    stem = folder.name.lstrip(".") or "folder"
+    while len(f"{stem}.zip".encode()) > DROP_NAME_BYTES and stem:
+        stem = stem[:-1]
+    return f"{stem or 'folder'}.zip"
+
+
+def zip_folder(folder, max_bytes):
+    """Archive a dropped folder into a private temporary directory without following symlinks."""
+    import stat as stat_mod
+
+    filename = archive_name(folder)
+    limit = drop_size_limit(max_bytes)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK
+    root_fd = os.open(folder, dir_flags)
+    staging = Path(tempfile.mkdtemp(prefix="handoff-fox-drop-"))
+    archive = staging / filename
+    total = 0
+    packed = 0
+    entries = 0
+
+    def walk_fd(dir_fd, prefix, depth, bundle):
+        nonlocal total, packed, entries
+        if depth > MAX_DROP_DEPTH:
+            raise ValueError("That folder is nested too deeply to send.")
+        dup_fd = os.dup(dir_fd)
+        try:
+            with os.scandir(dup_fd) as it:
+                names = sorted(entry.name for entry in it)
+        except BaseException:
+            # os.scandir closes dup_fd on exit, only close if scandir itself failed before taking ownership.
+            raise
+        for name in names:
+            if name == ".DS_Store":
+                continue
+            if "\\" in name or "/" in name or name in {".", ".."}:
+                raise ValueError(f"The folder contains an unsupported filename ({name}).")
+            entries += 1
+            if entries > MAX_DROP_ENTRIES:
+                raise ValueError("That folder has too many items to send at once.")
+            st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            if stat_mod.S_ISLNK(st.st_mode):
+                continue
+            rel = f"{prefix}/{name}" if prefix else name
+            if stat_mod.S_ISDIR(st.st_mode):
+                child_fd = os.open(name, dir_flags, dir_fd=dir_fd)
+                try:
+                    walk_fd(child_fd, rel, depth + 1, bundle)
+                finally:
+                    os.close(child_fd)
+            elif stat_mod.S_ISREG(st.st_mode):
+                lower = name.lower()
+                if lower in SENSITIVE_DROP_NAMES or lower.endswith(SENSITIVE_DROP_EXTENSIONS):
+                    raise ValueError(f"{name} looks like a credential, so the folder was not sent.")
+                child_fd = os.open(name, file_flags, dir_fd=dir_fd)
+                try:
+                    fst = os.fstat(child_fd)
+                    if not stat_mod.S_ISREG(fst.st_mode):
+                        raise ValueError(f"{name} changed while preparing the ZIP.")
+                    with bundle.open(rel, "w") as out:
+                        while True:
+                            chunk = os.read(child_fd, 262_144)
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise ValueError(f"That folder is larger than {limit}.")
+                            out.write(chunk)
+                    packed += 1
+                finally:
+                    os.close(child_fd)
+
+    try:
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            walk_fd(root_fd, "", 0, bundle)
+        if not packed:
+            raise ValueError("That folder has no files to send.")
+        if archive.stat().st_size > max_bytes:
+            raise ValueError(f"That folder is larger than {limit}.")
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    finally:
+        os.close(root_fd)
+    return archive, staging
+
+
+def prepare_drop_item(path, max_bytes=MAX_DROP_BYTES):
+    """Prepare one dropped file or folder for queueing, rejecting symlinks."""
+    source = Path(path)
+    if source.is_symlink():
+        raise ValueError("Drop the original file or folder instead of a symbolic link.")
+    if source.is_dir():
+        return zip_folder(source, max_bytes)
+    return source, None
+
+
+def prepare_drop_paths(paths, max_bytes=MAX_DROP_BYTES):
+    """Turn dropped files and folders into sendable paths plus their cleanup directories."""
+    prepared = []
+    try:
+        for path in paths:
+            prepared.append(prepare_drop_item(path, max_bytes))
+    except BaseException:
+        for _send_path, staging in prepared:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return prepared
+
+
+def queue_timeout(size):
+    """Seconds to queue one payload at the 2 MiB/s transfer floor.
+
+    The ceiling is the 10 GiB budget (5240s), the same cap as a Mac transfer.
+    Hashing happens in that same read, so the limit is 5240 rather than
+    600 plus the budget. A non-positive size stays at the 600s minimum, which
+    is also what a directory drop uses.
+    """
+    rate = 2 * 1024 * 1024
+    if size < 0:
+        size = 0
+    budget = 120 + size // rate
+    cap = 120 + (10 * 1024 * 1024 * 1024) // rate
+    return max(600, min(budget, cap))
+
+
+def queue_timeout_for(path):
+    """Regular files use their size. A directory path stays at the minimum.
+
+    Queue the prepared archive, not the folder: the copy that can run long is the zip.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return queue_timeout(0)
+    if not stat.S_ISREG(info.st_mode):
+        return queue_timeout(0)
+    return queue_timeout(info.st_size)
+
+
+def append_tickets(existing, new):
+    """Keep ticket ids already being watched and append new ones."""
+    watched = list(existing)
+    for ticket in new:
+        if ticket not in watched:
+            watched.append(ticket)
+    return watched
+
+
+def peer_call(*args, payload=None, timeout=20):
     peer = str(Path.home() / ".local/bin/desktop-link-peer")
     completed = subprocess.run((peer, *args), input=json.dumps(payload) if payload else "",
-                               capture_output=True, text=True, timeout=20, check=False)
+                               capture_output=True, text=True, timeout=timeout, check=False)
     answer = json.loads(completed.stdout)
     if not answer.get("ok"):
         raise ValueError(answer.get("error") or "Handoff could not be completed.")
@@ -169,7 +340,7 @@ def open_panel(start_hidden, show_handoff=False):
 
     def activate(application):
         if application.get_windows():
-            window = next(window for window in application.get_windows() if window.get_title() == "Handoff Fox")
+            window = next(window for window in application.get_windows() if window.get_title() == "Fox Ferry")
             if window.get_visible():
                 window.hide()
             else:
@@ -179,7 +350,7 @@ def open_panel(start_hidden, show_handoff=False):
         application.hold()
         executor = ThreadPoolExecutor(max_workers=2)
         state = {"status": None, "busy": False, "loading": False, "attention": "", "title": "Checking link"}
-        window = Gtk.ApplicationWindow(application=application, title="Handoff Fox", hide_on_close=True)
+        window = Gtk.ApplicationWindow(application=application, title="Fox Ferry", hide_on_close=True)
         window.set_resizable(False)
         window.add_css_class("desktop-link")
         style = Gtk.CssProvider()
@@ -198,6 +369,7 @@ def open_panel(start_hidden, show_handoff=False):
             window.desktop-link .fox-heading { font-weight: 700; font-size: 16px; }
             window.desktop-link .fox-status { font-size: 11px; color: #d5c6e8; }
             window.desktop-link .fox-status.connected { color: #b7ebd3; }
+            window.desktop-link .fox-status.paused { color: #ffc29b; }
             window.desktop-link .fox-emblem {
                 min-width: 44px; min-height: 44px; background-color: #2e1f3b;
                 border: 1px solid rgba(250,164,102,.24); border-radius: 12px;
@@ -245,7 +417,7 @@ def open_panel(start_hidden, show_handoff=False):
         emblem = Gtk.Overlay()
         emblem.set_child(face)
         emblem.add_css_class("fox-emblem")
-        emblem.set_tooltip_text("Drop one local file to send to your Mac")
+        emblem.set_tooltip_text("Drop files or folders to send to your Mac")
         spark = Gtk.Overlay(halign=Gtk.Align.END, valign=Gtk.Align.START,
                             width_request=10, height_request=10, can_target=False, visible=False)
         spark.set_child(Gtk.Box(width_request=2, height_request=10, halign=Gtk.Align.CENTER))
@@ -313,7 +485,7 @@ def open_panel(start_hidden, show_handoff=False):
             getattr(card, f"set_margin_{edge}")(13)
         handoff_button = Gtk.Button(label="Send to Mac…")
         handoff_button.add_css_class("fox-primary")
-        handoff_button.set_tooltip_text("Handoff · Ctrl + Alt + J")
+        handoff_button.set_tooltip_text("Send a file or link to Mac")
         handoff_button.connect("clicked", lambda _: present_handoff())
         card.append(handoff_button)
         transfer_row = Gtk.Box(spacing=6, visible=False)
@@ -322,37 +494,83 @@ def open_panel(start_hidden, show_handoff=False):
         transfer_row.append(drop_feedback)
         transfer_row.append(retry_file)
         card.append(transfer_row)
-        transfer = {"ticket": None, "queueing": False, "checking": False, "retry": None}
+        transfer = {"tickets": [], "queueing": False, "checking": False, "retry": None, "attempts": 0}
 
-        def show_drop_feedback(message, retry_path=None):
-            transfer["retry"] = retry_path
+        def show_drop_feedback(message, retry_paths=None, check_ticket=False):
+            if isinstance(retry_paths, (str, Path)):
+                retry_paths = [retry_paths]
+            transfer["retry"] = retry_paths
             drop_feedback.set_label(message)
-            retry_file.set_visible(retry_path is not None)
-            if retry_path is not None:
+            if retry_paths:
+                retry_file.set_label("Retry")
+                retry_file.set_visible(True)
+                drop_feedback.add_css_class("fox-transfer-error")
+            elif check_ticket:
+                retry_file.set_label("Check again")
+                retry_file.set_visible(True)
                 drop_feedback.add_css_class("fox-transfer-error")
             else:
+                retry_file.set_visible(False)
                 drop_feedback.remove_css_class("fox-transfer-error")
             transfer_row.set_visible(True)
             return False
 
-        def queued(ticket, error, retry_path):
-            transfer.update(ticket=ticket, queueing=False)
-            return show_drop_feedback(error if ticket is None else "Queued for Mac", retry_path)
+        def report_queue(tickets, message, retry_paths=None):
+            transfer.update(
+                tickets=append_tickets(transfer["tickets"], tickets),
+                queueing=False, attempts=0,
+            )
+            return show_drop_feedback(message, retry_paths)
 
-        def queue_file(path):
+        def queued_message(count):
+            return "Queued for Mac" if count == 1 else f"Queued {count} items for Mac"
+
+        def queue_files(paths):
             if transfer["queueing"]:
                 return False
-            transfer.update(ticket=None, queueing=True)
-            show_drop_feedback("Queueing file…")
+            # Leave ticket ids that are still awaiting delivery. A retry passes only the failed paths.
+            transfer["queueing"] = True
+            show_drop_feedback("Preparing…" if len(paths) == 1 else f"Preparing {len(paths)} items…")
 
             def send():
+                tickets, sent, retryable, unretryable, reason = [], 0, [], 0, None
                 try:
-                    ticket = peer_call("--queue", "file", path)["handoffs"][0]["id"]
-                    GLib.idle_add(queued, ticket, None, None)
-                except (json.JSONDecodeError, KeyError, IndexError, subprocess.TimeoutExpired):
-                    GLib.idle_add(queued, None, "Could not confirm that the file was queued.", None)
-                except (ValueError, OSError, subprocess.SubprocessError) as error:
-                    GLib.idle_add(queued, None, str(error), path)
+                    for raw_path in paths:
+                        label = Path(raw_path).name or str(raw_path)
+                        staging = None
+                        try:
+                            send_path, staging = prepare_drop_item(raw_path)
+                        except (ValueError, OSError) as error:
+                            unretryable += 1
+                            reason = f"{label}: {error}" if str(error) else f"Could not prepare {label}."
+                            continue
+                        try:
+                            ticket = peer_call(
+                                "--queue", "file", str(send_path), timeout=queue_timeout_for(send_path),
+                            )["handoffs"][0]["id"]
+                            tickets.append(ticket)
+                            sent += 1
+                        except (json.JSONDecodeError, KeyError, IndexError):
+                            unretryable += 1
+                            reason = f"{label}: Could not confirm that the file was queued."
+                        except subprocess.TimeoutExpired:
+                            retryable.append(raw_path)
+                            reason = f"{label}: Could not confirm that the file was queued."
+                        except (ValueError, OSError, subprocess.SubprocessError) as error:
+                            retryable.append(raw_path)
+                            reason = f"{label}: {error}" if str(error) else f"Could not queue {label}."
+                        finally:
+                            if staging is not None:
+                                shutil.rmtree(staging, ignore_errors=True)
+                except Exception as error:
+                    reason = str(error) or "Could not queue that item."
+                if not sent:
+                    message = reason or "Could not queue that item."
+                elif retryable or unretryable:
+                    message = f"Queued {sent} of {len(paths)}. {reason or 'Retry the rest.'}"
+                else:
+                    message = queued_message(sent)
+                GLib.idle_add(report_queue, tickets, message, retryable or None)
 
             executor.submit(send)
             return True
@@ -372,28 +590,33 @@ def open_panel(start_hidden, show_handoff=False):
 
         def drop_file(_target, files, _x, _y):
             drop_ended()
-            selected = files.get_files()
-            if len(selected) != 1 or not (path := selected[0].get_path()):
+            paths = [path for file in files.get_files() if (path := file.get_path())]
+            if not paths:
                 return False
-            return queue_file(path)
+            return queue_files(paths)
 
         def apply_confirmation(ticket, result):
             transfer["checking"] = False
-            if ticket != transfer["ticket"]:
+            if ticket not in transfer["tickets"]:
                 return False
             if result == "delivered":
-                transfer["ticket"] = None
-                show_drop_feedback("Delivered to Mac")
-                celebrate()
-            elif result == "unknown":
-                transfer["ticket"] = None
-                show_drop_feedback("Delivery to Mac is unconfirmed.")
+                transfer["tickets"].remove(ticket)
+                transfer["attempts"] = 0
+                if not transfer["tickets"] and not transfer["retry"]:
+                    show_drop_feedback("Delivered to Mac")
+                    celebrate()
+            elif result == "unknown" or result is None:
+                transfer["attempts"] += 1
+                if transfer["attempts"] >= 5 and not transfer["retry"]:
+                    show_drop_feedback("Delivery unconfirmed", check_ticket=True)
+            else:
+                transfer["attempts"] = 0
             return False
 
-        def check_delivery(*_):
-            ticket = transfer["ticket"]
-            if not ticket or transfer["checking"] or not window.get_mapped():
+        def check_delivery(*_, force=False):
+            if not transfer["tickets"] or transfer["checking"] or (not force and (not window.get_mapped() or transfer["attempts"] >= 5)):
                 return
+            ticket = transfer["tickets"][0]
             transfer["checking"] = True
 
             def check():
@@ -405,7 +628,15 @@ def open_panel(start_hidden, show_handoff=False):
 
             executor.submit(check)
 
-        retry_file.connect("clicked", lambda _: transfer["retry"] and queue_file(transfer["retry"]))
+        def retry_or_check(_):
+            if transfer["retry"]:
+                queue_files(list(transfer["retry"]))
+            elif transfer["tickets"]:
+                transfer["attempts"] = 0
+                show_drop_feedback("Checking delivery…")
+                check_delivery(force=True)
+
+        retry_file.connect("clicked", retry_or_check)
         drop_target = Gtk.DropTarget.new(Gdk.FileList.__gtype__, Gdk.DragAction.COPY)
         drop_target.connect("enter", drop_entered)
         drop_target.connect("leave", lambda *_: drop_ended())
@@ -456,7 +687,7 @@ def open_panel(start_hidden, show_handoff=False):
             if palette is not None:
                 palette.present()
                 return
-            palette = Gtk.ApplicationWindow(application=application, title="Handoff",
+            palette = Gtk.ApplicationWindow(application=application, title="Send to Mac · Fox Ferry",
                                             default_width=350, hide_on_close=True)
             palette.set_resizable(False)
             panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
@@ -500,7 +731,10 @@ def open_panel(start_hidden, show_handoff=False):
                         chosen = dialog.get_file()
                         path = chosen.get_path() if chosen else None
                         if path:
-                            run_action(lambda: peer_call("--queue", "file", path), "File queued for your Mac.")
+                            run_action(
+                                lambda: peer_call("--queue", "file", path, timeout=queue_timeout_for(path)),
+                                "File queued for your Mac.",
+                            )
                     dialog.destroy()
                     palette.file_picker = None
 
@@ -520,9 +754,41 @@ def open_panel(start_hidden, show_handoff=False):
             link_row.append(link)
             send_link = Gtk.Button(label="Open link on Mac")
 
+            link_pending = False
+
+            def update_link_button(*_):
+                send_link.set_sensitive(bool(link.get_text().strip()) and not link_pending)
+
+            def finish_link(address, error):
+                nonlocal link_pending
+                link_pending = False
+                if error is None and link.get_text().strip() == address:
+                    link.set_text("")
+                feedback.set_label(error or "Link queued for your Mac.")
+                update_link_button()
+                return False
+
             def forward_link(_button):
+                nonlocal link_pending
+                if not send_link.get_sensitive():
+                    return
+                link_pending = True
+                update_link_button()
                 address = link.get_text().strip()
-                run_action(lambda: peer_call("--queue", "link", address), "Link queued for your Mac.")
+
+                def queue_link():
+                    try:
+                        peer_call("--queue", "link", address)
+                    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+                        GLib.idle_add(finish_link, address, str(error))
+                    else:
+                        GLib.idle_add(finish_link, address, None)
+
+                executor.submit(queue_link)
+
+            link.update_property([Gtk.AccessibleProperty.LABEL], ["Link to open on Mac"])
+            link.connect("changed", update_link_button)
+            update_link_button()
 
             send_link.connect("clicked", forward_link)
             link.connect("activate", forward_link)
@@ -634,9 +900,9 @@ def open_panel(start_hidden, show_handoff=False):
         def tray_property(_connection, _sender, _path, _interface, prop):
             properties = {
                 "Category": ("s", "ApplicationStatus"), "Id": ("s", "desktop-link"),
-                "Title": ("s", "Handoff Fox"), "Status": ("s", "Active"),
+                "Title": ("s", "Fox Ferry"), "Status": ("s", "Active"),
                 "IconName": ("s", ""), "IconPixmap": ("a(iiay)", icon), "ItemIsMenu": ("b", False),
-                "ToolTip": ("(sa(iiay)ss)", ("", [], "Handoff Fox",
+                "ToolTip": ("(sa(iiay)ss)", ("", [], "Fox Ferry",
                             " · ".join(filter(None, (state["title"], state["attention"]))))),
             }
             return GLib.Variant(*properties[prop])
@@ -678,8 +944,13 @@ def open_panel(start_hidden, show_handoff=False):
                     notify_tray("NewToolTip")
                 if connected:
                     status.add_css_class("connected")
+                    status.remove_css_class("paused")
+                elif not value["active"]:
+                    status.remove_css_class("connected")
+                    status.add_css_class("paused")
                 else:
                     status.remove_css_class("connected")
+                    status.remove_css_class("paused")
                 if (just_connected(previous["connected"] if previous else None, connected)
                         and Gtk.Settings.get_default().get_property("gtk-enable-animations")):
                     redraw(2)
@@ -731,8 +1002,8 @@ def open_panel(start_hidden, show_handoff=False):
             notice.set_visible(bool(attention))
             return False
 
-        def load_activity(*_):
-            if state["loading"]:
+        def load_activity(*_, force=False):
+            if state["loading"] or (not force and not window.get_mapped()):
                 return True
             state["loading"] = True
 
@@ -746,21 +1017,28 @@ def open_panel(start_hidden, show_handoff=False):
             executor.submit(task)
             return True
 
+        poll = {"last_hidden": 0.0}
+
         def tick():
-            update()
-            check_delivery()
+            now = time.monotonic()
+            if window.get_mapped():
+                update()
+                check_delivery()
+            elif now - poll["last_hidden"] >= 30.0:
+                poll["last_hidden"] = now
+                update()
             return True
 
         action.connect("clicked", lambda _: state["status"] and update("stop" if state["status"]["active"] else "start"))
-        window.connect("map", load_activity)
-        window.connect("map", check_delivery)
+        window.connect("map", lambda *_: (update(), load_activity(force=True), check_delivery()))
+        app.connect("shutdown", lambda *_: executor.shutdown(wait=False))
         GLib.timeout_add_seconds(4, tick)
         GLib.timeout_add_seconds(120, load_activity)
         update()
-        load_activity()
         if show_handoff:
             present_handoff()
         elif not start_hidden:
+            load_activity(force=True)
             window.present()
 
     app.connect("activate", activate)

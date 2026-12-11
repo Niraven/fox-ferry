@@ -1,13 +1,14 @@
 # Changelog
 
-All notable changes to Handoff Fox are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project versions releases the way [Semantic Versioning](https://semver.org/) describes, with a preview pre-release tag while the public installer is pending.
+All notable changes to Fox Ferry are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project versions releases the way [Semantic Versioning](https://semver.org/) describes, with a preview pre-release tag while the public installer is pending.
 
 ## [Unreleased]
 
 ### Changed
 
 - **Open Desktop wakes the Mac only when the picture changes.** The bundled viewer used to poll for new frames every 8 ms, about 125 main-loop wake-ups a second even on a still desktop. It now wakes once per decoded frame. On an M5 MacBook against an idle Omarchy desktop, idle wake-ups dropped from about 670–820 to about 125 per sample, and viewer CPU fell from 5.3% to 4.8% at similar stream traffic.
-- **One app.** `build_and_run.sh --install` installs `~/Applications/Handoff Fox.app`, replacing the older `Desktop Link.app` and the standalone `Handoff Fox Gliff.app` viewer. The viewer only ships inside Handoff Fox; `install_mac_gliff.sh` now just checks upstream releases and removes the old standalone copy.
+- **Handoff Fox is now Fox Ferry.** Existing device pairings, transfer history and receive folders carry over.
+- **One app.** `build_and_run.sh --install` installs `~/Applications/Fox Ferry.app`, replacing the older `Desktop Link.app` and the standalone `Handoff Fox Gliff.app` viewer. The viewer only ships inside Fox Ferry; `install_mac_gliff.sh` now just checks upstream releases and removes the old standalone copy.
 
 ### Added
 
@@ -22,7 +23,7 @@ All notable changes to Handoff Fox are recorded here. The format follows [Keep a
 
 - Mouse and keyboard sharing refreshes once after wake or when an interrupted input connection returns, while respecting Pause.
 - An open desktop keeps trying to reconnect after a network interruption, with longer waits between attempts.
-- The bundled Open Desktop viewer uses the Handoff Fox icon. Setup and connection messages use the same name as the menu.
+- The bundled Open Desktop viewer uses the Fox Ferry icon. Setup and connection messages use the same name as the menu.
 - **Opening something on Linux is confirmed, not assumed.** A program that hands the work to the session now has 2.5 seconds to say it failed; a non-zero exit raises instead of recording a delivery, and a link whose opener failed leaves no receipt so it can be retried. A program that keeps running is still reported as dispatched.
 - **A job artifact belongs to the run that produced it.** The receiver fingerprints the configured artifact before the run — time, size and inode — and when the run left it untouched it collects nothing and records `artifactStale`, so a save button cannot hand over the previous run's bytes.
 - **The distribution report carries no host details.** It names the distribution and session, and reports counts and messages rather than the host name, project paths, or job output, because the report is meant to be attached to an issue.
@@ -105,6 +106,6 @@ All notable changes to Handoff Fox are recorded here. The format follows [Keep a
 - Build and install scripts for both halves: `--verify`, `--install`, and an ad-hoc signed `--package` test ZIP, plus installers for the receiver, the tray, and the Hyprland hotkey.
 - Third-party notices and the pinned upstream manifests for the bundled viewer and keymap patches.
 
-[Unreleased]: https://github.com/Niraven/handoff-fox/compare/v0.1.1-preview.2...HEAD
-[0.1.1-preview.2]: https://github.com/Niraven/handoff-fox/releases/tag/v0.1.1-preview.2
-[0.1.0-preview.1]: https://github.com/Niraven/handoff-fox/releases/tag/v0.1.0-preview.1
+[Unreleased]: https://github.com/Niraven/fox-ferry/compare/v0.1.1-preview.2...HEAD
+[0.1.1-preview.2]: https://github.com/Niraven/fox-ferry/releases/tag/v0.1.1-preview.2
+[0.1.0-preview.1]: https://github.com/Niraven/fox-ferry/releases/tag/v0.1.0-preview.1

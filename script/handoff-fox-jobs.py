@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect and run approved Handoff Fox presets over verified SSH."""
+"""Inspect and run approved Fox Ferry presets over verified SSH."""
 
 import argparse
 import base64
@@ -56,7 +56,7 @@ def serve_mcp(host):
     except ImportError:
         raise ValueError("Install the MCP Python SDK 2.x in the environment used for this command.") from None
 
-    server = MCPServer("Handoff Fox")
+    server = MCPServer("Fox Ferry")
 
     @server.tool(structured_output=True)
     def device() -> dict[str, Any]:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the Handoff Fox Gliff setup hint against fake release and PATH fixtures."""
+"""Check the Fox Ferry Gliff setup hint against fake release and PATH fixtures."""
 
 import importlib.util
 import os
@@ -60,6 +60,8 @@ class SetupHintTests(unittest.TestCase):
         hint = self.hint()
         self.assertEqual((hint["packageManager"], hint["command"]), ("pacman", None))
         self.install("paru")
+        self.assertEqual(self.hint()["command"], "paru -S gliff")
+        self.install("yay")
         self.assertEqual(self.hint()["command"], "yay -S gliff")
 
     def test_unknown_system_names_no_command(self):

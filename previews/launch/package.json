@@ -1,0 +1,14 @@
+{
+  "name": "fox-ferry-launch",
+  "private": true,
+  "scripts": {
+    "studio": "remotion studio film.jsx",
+    "render": "node render.mjs"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.548",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
+    "remotion": "4.0.548"
+  }
+}

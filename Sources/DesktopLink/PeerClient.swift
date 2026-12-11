@@ -61,6 +61,7 @@ struct PeerReply: Decodable, Sendable {
     let desktopOutput: String?
     let desktopStatus: String?
     let clipboardAvailable: Bool?
+    let clipboardMode: String?
     let job: LinuxJob?
     let jobs: [LinuxJob]?
     let jobProtocol: Int?
@@ -68,6 +69,13 @@ struct PeerReply: Decodable, Sendable {
     let agents: [LinuxAgentSession]?
     let packageManager: String?
     let command: String?
+    /// Linux edge percentages from `input-geometry` (0...100). Width and height are pixels.
+    let leftStart: Int?
+    let leftEnd: Int?
+    let rightStart: Int?
+    let rightEnd: Int?
+    let width: Int?
+    let height: Int?
 
     var desktopAvailability: DesktopAvailability? { desktopStatus.flatMap(DesktopAvailability.init(rawValue:)) }
 }
@@ -136,7 +144,7 @@ enum PeerClient {
                           "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
                           "-o", "ControlMaster=auto",
                           "-S", controlPath(for: address, config: config),
-                          "-o", "ControlPersist=60",
+                          "-o", "ControlPersist=300",
                           "--", address, command]
     }
 
@@ -173,7 +181,7 @@ enum PeerClient {
             guard let receiver else { throw error }
             let script = try Data(contentsOf: receiver)
             guard !script.isEmpty, script.count <= 131_072 else {
-                throw Failure(reason: "Reinstall Handoff Fox to restore the Linux receiver.")
+                throw Failure(reason: "Reinstall Fox Ferry to restore the Linux receiver.")
             }
             let digest = SHA256.hash(data: script).map { String(format: "%02x", $0) }.joined()
             _ = try exchange(script, on: address, sshConfig: sshConfig,
@@ -277,7 +285,7 @@ enum PeerClient {
         }
         switch ssh.terminationStatus {
         case 127 where command == receiverCommand && text.contains(receiverCommand):
-            throw Failure(reason: "The Handoff Fox receiver is missing on Linux.", kind: .missingReceiver)
+            throw Failure(reason: "The Fox Ferry receiver is missing on Linux.", kind: .missingReceiver)
         case 83, 127: throw Failure(reason: "Install Python 3.9 or later on Linux, then try again.", kind: .receiverError)
         case 85: throw Failure(reason: "The Linux receiver transfer failed verification. Try pairing again.")
         default: throw Failure(reason: "SSH couldn’t reach the device. Check that it’s awake and connected to your network, then retry.",
@@ -289,6 +297,14 @@ enum PeerClient {
 struct ConnectionCheck: Sendable {
     enum State: Equatable, Sendable {
         case ready, actionNeeded, unchecked
+
+        var spokenLabel: String {
+            switch self {
+            case .ready: "Ready"
+            case .actionNeeded: "Action needed"
+            case .unchecked: "Unchecked"
+            }
+        }
     }
 
     struct Step: Identifiable, Sendable {
@@ -299,9 +315,11 @@ struct ConnectionCheck: Sendable {
     }
 
     let steps: [Step]
+    let receiverReached: Bool
     let offersHostVerification: Bool
 
     init(receiver: PeerReply) {
+        receiverReached = true
         let display: Step
         switch receiver.desktopAvailability {
         case .ready: display = Step(name: "Open Desktop", state: .ready, detail: "Linux desktop sharing is ready")
@@ -320,6 +338,7 @@ struct ConnectionCheck: Sendable {
     }
 
     init(failure: PeerClient.Failure) {
+        receiverReached = false
         let phase: Int
         switch failure.kind {
         case .untrustedHost, .changedHost: phase = 1

@@ -12,7 +12,7 @@ frame_patch="$root/dependencies/$(read_manifest framePatch)"
 patch_hash="$(cat "$patch" "$frame_patch" | shasum -a 256 | cut -d ' ' -f 1)"
 packaging_hash="$(shasum -a 256 "${BASH_SOURCE[0]}" | cut -d ' ' -f 1)"
 cache="$root/.build/mac-gliff/$version-$arch-$source_hash-$patch_hash-$packaging_hash"
-viewer="$cache/Handoff Fox Desktop.app"
+viewer="$cache/Fox Ferry Desktop.app"
 plist="$viewer/Contents/Info.plist"
 
 if [[ -d "$viewer" ]]; then
@@ -50,12 +50,12 @@ tar -xzf "$archive" --strip-components 1 -C "$stage/source"
     env -u SIGNING_IDENTITY -u NOTARY_PROFILE bash macos/build-dmg.sh
 ) >&2
 
-candidate="$stage/Handoff Fox Desktop.app"
+candidate="$stage/Fox Ferry Desktop.app"
 mv "$stage/source/dist/Gliff.app" "$candidate"
 candidate_plist="$candidate/Contents/Info.plist"
 /usr/bin/plutil -replace CFBundleIdentifier -string io.github.niraven.handofffox.viewer "$candidate_plist"
-/usr/bin/plutil -replace CFBundleName -string 'Handoff Fox Desktop' "$candidate_plist"
-/usr/bin/plutil -replace CFBundleDisplayName -string 'Handoff Fox Desktop' "$candidate_plist"
+/usr/bin/plutil -replace CFBundleName -string 'Fox Ferry Desktop' "$candidate_plist"
+/usr/bin/plutil -replace CFBundleDisplayName -string 'Fox Ferry Desktop' "$candidate_plist"
 /usr/bin/plutil -insert LSUIElement -bool YES "$candidate_plist"
 mkdir "$candidate/Contents/Resources/Notices"
 install -m 644 "$stage/source/LICENSE" "$candidate/Contents/Resources/Notices/mac-gliff-LICENSE"

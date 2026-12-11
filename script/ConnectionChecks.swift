@@ -25,6 +25,7 @@ struct ConnectionChecks {
         let old = try decode("""
             {"version":1,"ok":true,"system":"Linux","desktopStatus":"needsGliff"}
             """)
+        precondition(ConnectionCheck(receiver: old).receiverReached)
         precondition(ConnectionCheck(receiver: old).steps.map(\.state) ==
                      [.ready, .ready, .ready, .ready, .actionNeeded, .unchecked])
 
@@ -37,6 +38,7 @@ struct ConnectionChecks {
             precondition(check.steps.enumerated().allSatisfy { index, step in
                 step.state == (index < phase ? .ready : index == phase ? .actionNeeded : .unchecked)
             })
+            precondition(!check.receiverReached)
             precondition(check.offersHostVerification == verificationAvailable)
         }
 

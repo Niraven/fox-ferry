@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Handoff Fox's user-level SSH receiver. Accept one JSON request on stdin."""
+"""Fox Ferry's user-level SSH receiver. Accept one JSON request on stdin."""
 
 import base64
 from collections import deque
@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import NamedTuple, Optional
 from urllib.parse import urljoin, urlsplit
 import uuid
 
@@ -34,9 +35,14 @@ MAX_OUTPUT = 48_000
 MAX_PAGE = 512_000
 MAX_ARTIFACT = 2 * 1024 * 1024
 MAX_CLIPBOARD = 64 * 1024
-MAX_FILE = 128 * 1024 * 1024
+MAX_CLIPBOARD_IMAGE = 16 * 1024 * 1024
+MAX_CLIPBOARD_IMAGE_FRAME = 24 * 1024 * 1024
+MAX_FILE = 10 * 1024 * 1024 * 1024
 OUTBOX = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "desktop-link/outbox"
 JOBS = OUTBOX.parent / "jobs"
+HEADLESS_TYPES = {"text": ("clipboard", "text/plain;charset=utf-8"),
+                  "image/png": ("clipboard-image", "image/png")}
+HEADLESS_MIMES = {mime for _, mime in HEADLESS_TYPES.values()}
 JOB_TIMEOUT = 900
 QUEUE_TTL = 7 * 24 * 60 * 60
 ORPHAN_TTL = 24 * 60 * 60
@@ -330,20 +336,46 @@ def queue_for_mac(kind, value=None):
     if kind == "file":
         selected = Path(value)
         item["name"] = file_name(selected.name)
-        if not selected.is_file():
-            raise RequestError("Choose a regular file.")
-        with selected.open("rb") as source, partial.open("xb") as target:
-            try:
-                item["size"], item["sha256"] = copy_file(source, target)
-            except BaseException:
-                partial.unlink(missing_ok=True)
-                raise
+        try:
+            fd = os.open(selected, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError as error:
+            raise RequestError("Choose a regular file.") from error
+        try:
+            if not S_ISREG(os.fstat(fd).st_mode):
+                raise RequestError("Choose a regular file.")
+            with os.fdopen(fd, "rb") as source, partial.open("xb") as target:
+                fd = None
+                try:
+                    item["size"], item["sha256"] = copy_file(source, target)
+                except BaseException:
+                    partial.unlink(missing_ok=True)
+                    raise
+        finally:
+            if fd is not None:
+                os.close(fd)
     elif kind == "link":
         item["url"] = browser_url(value)
     elif kind not in {"projects", "desktop"}:
         raise RequestError("Unknown handoff.")
     publish_handoff(item, partial)
     return item
+
+
+def fsync_file(path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def fsync_directory(directory):
+    # Persist the renamed directory entry as well as the file content.
+    descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def publish_handoff(item, partial):
@@ -357,9 +389,14 @@ def publish_handoff(item, partial):
             if len(list(OUTBOX.glob("*.json"))) >= 12:
                 raise RequestError("There are 12 transfers waiting for your Mac.")
             if partial.exists():
-                os.replace(partial, OUTBOX / f"{item['id']}.bin")
+                payload = OUTBOX / f"{item['id']}.bin"
+                os.replace(partial, payload)
+                # The payload has to be durable before the manifest names it.
+                fsync_file(payload)
             temporary.write_text(json.dumps(item))
             os.replace(temporary, manifest)
+            # Persist the renamed manifest directory entry before the queue is visible.
+            fsync_directory(OUTBOX)
     except (OSError, RequestError):
         partial.unlink(missing_ok=True)
         manifest.unlink(missing_ok=True)
@@ -374,7 +411,7 @@ def copy_file(source, target, expected=None):
     while buffer := source.read(min(262_144, MAX_FILE + 1 - total)):
         total += len(buffer)
         if total > MAX_FILE or (expected is not None and total > expected):
-            raise RequestError("Files can be up to 128 MiB.")
+            raise RequestError("Files can be up to 10 GiB.")
         digest.update(buffer)
         if target is not None:
             target.write(buffer)
@@ -390,7 +427,7 @@ def upload_file(durable=False):
     size = header["size"]
     volume = header["volume"]
     if type(size) is not int or not 0 <= size <= MAX_FILE:
-        raise RequestError("Files can be up to 128 MiB.")
+        raise RequestError("Files can be up to 10 GiB.")
     expected = header.get("sha256")
     if durable and (not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected)):
         raise RequestError("The file checksum is missing or invalid.")
@@ -416,6 +453,8 @@ def upload_file(durable=False):
             os.fsync(temp.fileno())
             return commit_upload(folder, Path(temp.name), token, name, volume, size, digest)
         os.link(temp.name, destination)
+    # Durable directory entry before the success reply. The sender can then drop its copy.
+    fsync_directory(folder)
     return {"path": str(destination), "sha256": digest}
 
 
@@ -548,6 +587,9 @@ def commit_upload(folder, staged, token, name, volume, size, digest):
             save_transfer_receipt(receipt, state)
             if not publish_upload(staged, destination, size, digest):
                 raise RequestError("A different file occupies the transfer destination.")
+        # Durable directory entry before the receipt says delivered. The ack
+        # can then delete the only other copy.
+        fsync_directory(destination.parent)
         state["delivered"] = True
         save_transfer_receipt(receipt, state)
         return {"path": str(destination), "sha256": digest}
@@ -648,6 +690,24 @@ def upload_status(ticket, digest):
     return delivered_reply(state, digest)
 
 
+def stage_landed_file_clipboard(path):
+    """Best effort: offer a landed file as a file URI on the Wayland clipboard.
+
+    A paste target such as a chat box can then receive the file directly. Every
+    failure, including running without a display, must leave the transfer alone.
+    """
+    try:
+        env = graphical_environment()
+        if not env.get("WAYLAND_DISPLAY") or not shutil.which("wl-copy", path=env.get("PATH")):
+            return
+        uri_list = (Path(path).resolve().as_uri() + "\r\n").encode("utf-8")
+        subprocess.run(["wl-copy", "--type", "text/uri-list"], input=uri_list, env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=2, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def graphical_environment():
     env = os.environ.copy()
     if not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")) and shutil.which("systemctl"):
@@ -660,15 +720,235 @@ def graphical_environment():
     return env
 
 
+class ClipboardTools(NamedTuple):
+    mode: str
+    copy: Optional[list]
+    paste: Optional[list]
+    formats: Optional[list]
+    env: dict
+
+
+HEADLESS_RECORD = "record.bin"
+MAX_HEADLESS_META = 1024
+
+
+def headless_clipboard_dir():
+    """Where a Linux machine without a display keeps its shared clipboard."""
+    base = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
+    return base / "desktop-link/headless-clipboard"
+
+
+@contextmanager
+def open_headless_clipboard_dir(create=False):
+    directory = headless_clipboard_dir()
+    if create:
+        if directory.is_symlink():
+            raise RequestError("Headless clipboard directory cannot be a symlink.")
+        directory.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.mkdir(directory, 0o700)
+        except FileExistsError:
+            pass
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    dir_fd = os.open(directory, flags)
+    try:
+        st = os.fstat(dir_fd)
+        if not os.path.isdir(directory) or st.st_uid != os.getuid():
+            raise RequestError("Headless clipboard directory must be owned by the current user.")
+        if create:
+            os.fchmod(dir_fd, 0o700)
+        yield dir_fd, directory
+    finally:
+        os.close(dir_fd)
+
+
+def headless_clipboard_signature():
+    # The stream only needs to know whether the store changed, not what it
+    # holds, so each poll costs one no-follow stat instead of a payload read.
+    try:
+        with open_headless_clipboard_dir(create=False) as (dir_fd, _):
+            status = os.stat(HEADLESS_RECORD, dir_fd=dir_fd, follow_symlinks=False)
+    except (OSError, RequestError):
+        return None
+    if not S_ISREG(status.st_mode):
+        return None
+    return (status.st_mtime_ns, status.st_size, status.st_ino)
+
+
+def _read_headless_record_fd(dir_fd):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(HEADLESS_RECORD, flags, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        status = os.fstat(fd)
+        if (not S_ISREG(status.st_mode) or status.st_uid != os.getuid()
+                or not 0 < status.st_size <= MAX_CLIPBOARD_IMAGE + MAX_HEADLESS_META):
+            return None
+        chunks = []
+        remaining = MAX_CLIPBOARD_IMAGE + MAX_HEADLESS_META + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65_536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        blob = b"".join(chunks)
+    finally:
+        os.close(fd)
+    if len(blob) > MAX_CLIPBOARD_IMAGE + MAX_HEADLESS_META or b"\n" not in blob:
+        return None
+    header, raw = blob.split(b"\n", 1)
+    if len(header) > MAX_HEADLESS_META or not 0 < len(raw) <= MAX_CLIPBOARD_IMAGE:
+        return None
+    try:
+        meta = json.loads(header.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if (not isinstance(meta, dict) or not isinstance(meta.get("kind"), str)
+            or meta.get("kind") not in {"clipboard", "clipboard-image"}
+            or not isinstance(meta.get("mime"), str) or meta.get("mime") not in HEADLESS_MIMES
+            or not isinstance(meta.get("seq"), int)
+            or sha256(raw).hexdigest() != meta.get("sha256")):
+        return None
+    return meta | {"data": raw}
+
+
+def write_headless_clipboard(raw, kind, mime):
+    if not raw or len(raw) > MAX_CLIPBOARD_IMAGE:
+        raise RequestError("Copy a clipboard item up to 16 MiB.")
+    digest = sha256(raw).hexdigest()
+    lock_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    with open_headless_clipboard_dir(create=True) as (dir_fd, _):
+        lock_fd = os.open(".lock", lock_flags, 0o600, dir_fd=dir_fd)
+        try:
+            lock_st = os.fstat(lock_fd)
+            if not S_ISREG(lock_st.st_mode) or lock_st.st_uid != os.getuid():
+                raise RequestError("Headless clipboard lock file is invalid.")
+            os.fchmod(lock_fd, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            previous = _read_headless_record_fd(dir_fd)
+            seq = previous.get("seq") if previous else 0
+            seq = seq + 1 if isinstance(seq, int) and seq >= 0 else 1
+            meta = {"kind": kind, "mime": mime, "sha256": digest, "seq": seq}
+            blob = json.dumps(meta, separators=(",", ":")).encode("utf-8") + b"\n" + raw
+            temp_name = f".record.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+            temp_fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                              0o600, dir_fd=dir_fd)
+            try:
+                os.fchmod(temp_fd, 0o600)
+                view = memoryview(blob)
+                written = 0
+                while written < len(view):
+                    written += os.write(temp_fd, view[written:])
+                os.fsync(temp_fd)
+                os.close(temp_fd)
+                temp_fd = None
+                os.replace(temp_name, HEADLESS_RECORD, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                os.fsync(dir_fd)
+            finally:
+                if temp_fd is not None:
+                    os.close(temp_fd)
+                try:
+                    os.unlink(temp_name, dir_fd=dir_fd)
+                except FileNotFoundError:
+                    pass
+        finally:
+            os.close(lock_fd)
+    return meta
+
+
+def read_headless_clipboard():
+    try:
+        with open_headless_clipboard_dir(create=False) as (dir_fd, _):
+            return _read_headless_record_fd(dir_fd)
+    except (OSError, RequestError):
+        return None
+
+
+def headless_clipboard_type(options):
+    media = "text"
+    if options:
+        if len(options) != 2 or options[0] != "--type" or options[1] not in HEADLESS_TYPES:
+            raise RequestError("Use --type text or --type image/png.")
+        media = options[1]
+    return HEADLESS_TYPES[media]
+
+
+def mirror_text_to_tmux(raw):
+    # Best effort: a headless session's only other clipboard may be tmux's.
+    if not os.environ.get("TMUX") or not shutil.which("tmux"):
+        return
+    try:
+        subprocess.run(["tmux", "load-buffer", "-"], input=raw, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=3, check=False)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def headless_copy(options):
+    kind, mime = headless_clipboard_type(options)
+    limit = MAX_CLIPBOARD if kind == "clipboard" else MAX_CLIPBOARD_IMAGE
+    raw = sys.stdin.buffer.read(limit + 1)
+    if not 0 < len(raw) <= limit:
+        raise RequestError("Copy nonempty plain text up to 64 KiB." if kind == "clipboard"
+                           else "Copy a PNG image up to 16 MiB.")
+    if kind == "clipboard":
+        try:
+            raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise RequestError("Copy nonempty plain UTF-8 text up to 64 KiB.") from error
+        if b"\x00" in raw:
+            raise RequestError("Copy nonempty plain text up to 64 KiB.")
+    write_headless_clipboard(raw, kind, mime)
+    if kind == "clipboard":
+        mirror_text_to_tmux(raw)
+
+
+def headless_paste(options):
+    kind, _ = headless_clipboard_type(options)
+    item = read_headless_clipboard()
+    if item is None:
+        raise RequestError("The headless clipboard is empty. Copy something with --copy first.")
+    if item["kind"] != kind:
+        raise RequestError("The headless clipboard holds an image, not text."
+                           if kind == "clipboard" else
+                           "The headless clipboard holds text, not an image.")
+    sys.stdout.buffer.write(item["data"])
+    sys.stdout.buffer.flush()
+
+
+def run_headless_clipboard(copy, options):
+    try:
+        if copy:
+            headless_copy(options)
+        else:
+            headless_paste(options)
+    except RequestError as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(1) from error
+
+
+def clipboard_tool(name, env):
+    return shutil.which(name, path=env.get("PATH"))
+
+
 def clipboard_tools():
     env = graphical_environment()
-    if env.get("WAYLAND_DISPLAY") and shutil.which("wl-copy") and shutil.which("wl-paste"):
-        return (["wl-copy", "--type", "text/plain;charset=utf-8"],
-                ["wl-paste", "--no-newline", "--type", "text"], ["wl-paste", "--list-types"], env)
-    if env.get("DISPLAY") and shutil.which("xclip"):
+    if env.get("WAYLAND_DISPLAY") and clipboard_tool("wl-copy", env) and clipboard_tool("wl-paste", env):
+        return ClipboardTools("wayland",
+                              ["wl-copy", "--type", "text/plain;charset=utf-8"],
+                              ["wl-paste", "--no-newline", "--type", "text"],
+                              ["wl-paste", "--list-types"], env)
+    if env.get("DISPLAY") and clipboard_tool("xclip", env):
         base = ["xclip", "-selection", "clipboard"]
-        return (base + ["-in"], base + ["-out", "-target", "UTF8_STRING"],
-                base + ["-out", "-target", "TARGETS"], env)
+        return ClipboardTools("x11", base + ["-in"], base + ["-out", "-target", "UTF8_STRING"],
+                              base + ["-out", "-target", "TARGETS"], env)
+    if not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")):
+        # A VPS or GPU pod has no selection owner at all. The receiver keeps
+        # the shared clipboard itself so copy and paste still work there.
+        return ClipboardTools("headless", None, None, None, env)
     raise RequestError("Start a Linux desktop session with wl-clipboard or xclip installed.")
 
 
@@ -685,6 +965,59 @@ def put_clipboard(value, copy, env):
         raise RequestError("Linux could not write its desktop clipboard.")
 
 
+def clipboard_image_bytes(data_b64, expected_sha=None):
+    if not isinstance(data_b64, str) or not data_b64 or len(data_b64) > MAX_CLIPBOARD_IMAGE_FRAME:
+        raise RequestError("Copy a PNG image up to 16 MiB.")
+    try:
+        raw = base64.b64decode(data_b64, validate=True)
+    except ValueError as error:
+        raise RequestError("Clipboard image payload is not valid base64.") from error
+    if not raw or len(raw) > MAX_CLIPBOARD_IMAGE:
+        raise RequestError("Copy a PNG image up to 16 MiB.")
+    digest = sha256(raw).hexdigest()
+    if expected_sha is not None and expected_sha != digest:
+        raise RequestError("Clipboard image failed integrity verification.")
+    return raw, digest
+
+
+def clipboard_image_command(env):
+    if env.get("WAYLAND_DISPLAY") and clipboard_tool("wl-paste", env):
+        return ["wl-paste", "--no-newline", "--type", "image/png"]
+    if env.get("DISPLAY") and clipboard_tool("xclip", env):
+        return ["xclip", "-selection", "clipboard", "-out", "-target", "image/png"]
+    return None
+
+
+def read_clipboard_image(env):
+    command = clipboard_image_command(env)
+    if command is None:
+        return None
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as process:
+        try:
+            image = read_before_deadline(process.stdout.fileno(), MAX_CLIPBOARD_IMAGE, 6)
+            if process.wait(timeout=2) or not image or len(image) > MAX_CLIPBOARD_IMAGE:
+                return None
+            return image
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def put_clipboard_image(raw, env):
+    if env.get("WAYLAND_DISPLAY"):
+        command = ["wl-copy", "--type", "image/png"]
+    elif env.get("DISPLAY") and clipboard_tool("xclip", env):
+        command = ["xclip", "-selection", "clipboard", "-t", "image/png", "-i"]
+    else:
+        write_headless_clipboard(raw, *HEADLESS_TYPES["image/png"])
+        return
+    completed = subprocess.run(command, input=raw, env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=8, check=False)
+    if completed.returncode:
+        raise RequestError("Linux could not write an image to its desktop clipboard.")
+
+
 def protected_clipboard(names):
     names = names.lower()
     return any(hint in names for hint in (
@@ -693,7 +1026,18 @@ def protected_clipboard(names):
 
 
 def clipboard(action, value=None):
-    copy, paste, formats, env = clipboard_tools()
+    tools = clipboard_tools()
+    if tools.mode == "headless":
+        if action == "clipboard-put":
+            write_headless_clipboard(clipboard_text(value), *HEADLESS_TYPES["text"])
+            return {}
+        item = read_headless_clipboard()
+        if item is None:
+            raise RequestError("Copy some text on Linux first.")
+        if item["kind"] != "clipboard":
+            raise RequestError("The headless clipboard holds an image, not text.")
+        return {"text": item["data"].decode("utf-8")}
+    copy, paste, formats, env = tools.copy, tools.paste, tools.formats, tools.env
     if action == "clipboard-put":
         put_clipboard(value, copy, env)
         return {}
@@ -732,12 +1076,36 @@ def read_before_deadline(descriptor, limit, seconds):
     return bytes(data)
 
 
+def drain_before_deadline(descriptor, keep_limit, seconds):
+    # Always consume the full selection pipe (discarding excess) so early exits
+    # never abort a Wayland compositor data transfer mid-write.
+    deadline_at = time.monotonic() + seconds
+    data = bytearray()
+    exceeded = False
+    while True:
+        remaining = deadline_at - time.monotonic()
+        if remaining <= 0:
+            break
+        if select.select([descriptor], [], [], remaining)[0]:
+            chunk = os.read(descriptor, 65_536)
+            if not chunk:
+                break
+            if not exceeded:
+                if len(data) + len(chunk) <= keep_limit:
+                    data.extend(chunk)
+                else:
+                    exceeded = True
+                    data.clear()
+    return None if exceeded else bytes(data)
+
+
 def send_clipboard_frame(kind, **fields):
     print(json.dumps({"kind": kind} | fields), flush=True)
 
 
 def clipboard_event(marker):
     # wl-paste invokes this once per selection and waits for the helper to exit.
+    raw = drain_before_deadline(sys.stdin.fileno(), MAX_CLIPBOARD, 4)
     if not marker.exists():
         marker.touch()
         send_clipboard_frame("ready")
@@ -747,45 +1115,200 @@ def clipboard_event(marker):
     if state is not None and state != "data":
         return
     mime = os.environ.get("CLIPBOARD_TYPE")
-    if mime and not mime.startswith("text/plain") and mime not in {"UTF8_STRING", "TEXT", "STRING"}:
+    if mime == "text/uri-list":
+        return
+    if not mime and raw and raw.startswith(b"file://") and b"\r\n" in raw:
         return
     formats = subprocess.run(["wl-paste", "--list-types"], capture_output=True, timeout=3, check=False)
-    names = formats.stdout.splitlines()
-    if (formats.returncode or protected_clipboard(formats.stdout)
-            or not any(name.startswith(b"text/plain") or name == b"UTF8_STRING" for name in names)):
+    if formats.returncode or protected_clipboard(formats.stdout):
         return
-    raw = read_before_deadline(sys.stdin.fileno(), MAX_CLIPBOARD, 4)
-    if raw and b"\x00" not in raw and len(raw) <= MAX_CLIPBOARD:
-        send_clipboard_frame("clipboard", text=raw.decode())
+    names = [name.strip() for name in formats.stdout.splitlines() if name.strip()]
+    # A landed-file file list is only for local paste targets. Never echo it
+    # back to the Mac as shared clipboard text.
+    if b"text/uri-list" in names:
+        return
+    has_text = any(name.startswith(b"text/plain") or name == b"UTF8_STRING" for name in names)
+    if has_text and (not mime or mime.startswith("text/plain") or mime in {"UTF8_STRING", "TEXT", "STRING"}):
+        if raw and b"\x00" not in raw and len(raw) <= MAX_CLIPBOARD:
+            try:
+                send_clipboard_frame("clipboard", text=raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                pass
+        return
+    if b"image/png" in names:
+        try:
+            image = read_clipboard_image(os.environ)
+            if image:
+                send_clipboard_frame(
+                    "clipboard-image",
+                    mime="image/png",
+                    sha256=sha256(image).hexdigest(),
+                    data=base64.b64encode(image).decode("ascii"),
+                )
+        except RequestError:
+            pass
+
+
+def _stop_watch(watch):
+    if watch is None:
+        return
+    if watch.poll() is None:
+        watch.terminate()
+        try:
+            watch.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            watch.kill()
+            watch.wait()
+    if watch.stdout:
+        watch.stdout.close()
+
+
+def clipboard_echo(echoes, digest):
+    now = time.monotonic()
+    while echoes and echoes[0][1] < now:
+        echoes.popleft()
+    match = next((entry for entry in echoes if entry[0] == digest), None)
+    if match is None:
+        return False
+    echoes.remove(match)
+    return True
+
+
+def relay_headless_clipboard(item):
+    if item["kind"] == "clipboard":
+        try:
+            text = item["data"].decode("utf-8")
+        except UnicodeDecodeError:
+            return
+        if text and b"\x00" not in item["data"]:
+            send_clipboard_frame("clipboard", text=text)
+    else:
+        send_clipboard_frame("clipboard-image", mime="image/png", sha256=item["sha256"],
+                             data=base64.b64encode(item["data"]).decode("ascii"))
+
+
+def headless_clipboard_stream():
+    """Share the receiver's own clipboard on a machine with no display server."""
+    incoming = sys.stdin.fileno()
+    incoming_buf = bytearray()
+    echoes = deque(maxlen=16)
+    stored = read_headless_clipboard()
+    last_seq = stored["seq"] if stored else 0
+    # The first poll refreshes this after whatever was already stored, so a
+    # local copy that lands while the stream starts is still relayed.
+    last_signature = None
+    next_poll = time.monotonic()
+    expires = time.monotonic() + 28
+    send_clipboard_frame("ready")
+    while time.monotonic() < expires:
+        now = time.monotonic()
+        if now >= next_poll:
+            next_poll = now + 0.25
+            signature = headless_clipboard_signature()
+            if signature != last_signature:
+                item = read_headless_clipboard()
+                if item is not None:
+                    last_signature = signature
+                    if item["seq"] > last_seq:
+                        last_seq = item["seq"]
+                        relay_headless_clipboard(item)
+        remaining = expires - time.monotonic()
+        if remaining <= 0:
+            break
+        if not select.select([incoming], [], [], min(0.25, remaining))[0]:
+            continue
+        chunk = os.read(incoming, 65_536)
+        if not chunk:
+            return
+        # Any incoming bytes extend the idle deadline. A large image is one
+        # line, so waiting for the newline would let the 28s timer expire mid-frame.
+        expires = time.monotonic() + 28
+        incoming_buf.extend(chunk)
+        while b"\n" in incoming_buf:
+            at = incoming_buf.index(b"\n")
+            if at > MAX_CLIPBOARD_IMAGE_FRAME:
+                raise RequestError("Clipboard frame is too large.")
+            frame = json.loads(incoming_buf[:at])
+            del incoming_buf[:at + 1]
+            expires = time.monotonic() + 28
+            kind = frame.get("kind")
+            if kind == "clipboard":
+                item = write_headless_clipboard(clipboard_text(frame.get("text")),
+                                                *HEADLESS_TYPES["text"])
+            elif kind == "clipboard-image" and frame.get("mime") == "image/png":
+                raw, _ = clipboard_image_bytes(frame.get("data"), frame.get("sha256"))
+                item = write_headless_clipboard(raw, *HEADLESS_TYPES["image/png"])
+            else:
+                continue
+            last_seq = item["seq"]
+            last_signature = headless_clipboard_signature()
+        if len(incoming_buf) > MAX_CLIPBOARD_IMAGE_FRAME:
+            raise RequestError("Clipboard frame is too large.")
 
 
 def clipboard_stream():
-    copy, _, _, env = clipboard_tools()
-    if copy[0] != "wl-copy":
+    tools = clipboard_tools()
+    if tools.mode == "headless":
+        headless_clipboard_stream()
+        return
+    if tools.mode != "wayland":
         raise RequestError("Automatic text sharing requires a Wayland session.")
+    copy, env = tools.copy, tools.env
     with tempfile.TemporaryDirectory(prefix="handoff-fox-clip-") as temp:
         marker = Path(temp) / "ready"
-        watch = subprocess.Popen(["wl-paste", "--no-newline", "--watch", sys.executable,
-                                  os.path.realpath(__file__), "--clipboard-event", str(marker)],
-                                 env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL)
-        source, incoming = watch.stdout.fileno(), sys.stdin.fileno()
-        buffers = {source: bytearray(), incoming: bytearray()}
+
+        def spawn_watch():
+            marker.unlink(missing_ok=True)
+            return subprocess.Popen(
+                ["wl-paste", "--no-newline", "--watch", sys.executable,
+                 os.path.realpath(__file__), "--clipboard-event", str(marker)],
+                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+
+        incoming = sys.stdin.fileno()
+        watch = spawn_watch()
+        source = watch.stdout.fileno()
+        watch_buf = bytearray()
+        incoming_buf = bytearray()
         ready = False
-        echoes = deque(maxlen=8)
+        echoes = deque(maxlen=16)
         expires = time.monotonic() + 28
+        restart_failures = 0
+        respawn_at = None
+
         try:
-            while watch.poll() is None and time.monotonic() < expires:
-                available, _, _ = select.select([source, incoming], [], [], 1)
+            while time.monotonic() < expires:
+                now = time.monotonic()
+                if watch is None and respawn_at is not None and now >= respawn_at:
+                    watch = spawn_watch()
+                    source = watch.stdout.fileno()
+                    watch_buf.clear()
+                    respawn_at = None
+                fds = [incoming] + ([source] if watch is not None else [])
+                timeout = 0.25 if respawn_at is not None else 1.0
+                available, _, _ = select.select(fds, [], [], timeout)
                 for fd in available:
-                    chunk = os.read(fd, 8192)
+                    chunk = os.read(fd, 65_536)
                     if not chunk:
-                        return
-                    buf = buffers[fd]
+                        if fd == incoming:
+                            return
+                        # Watcher exited: respawn in place with bounded backoff and fresh baseline.
+                        _stop_watch(watch)
+                        watch = None
+                        source = None
+                        watch_buf.clear()
+                        restart_failures = min(restart_failures + 1, 5)
+                        respawn_at = time.monotonic() + min(0.25 * (2 ** (restart_failures - 1)), 4.0)
+                        continue
+                    if fd == incoming:
+                        # Refresh before the newline. A 16 MiB image is one line and can exceed 28s.
+                        expires = time.monotonic() + 28
+                    buf = incoming_buf if fd == incoming else watch_buf
                     buf.extend(chunk)
                     while b"\n" in buf:
                         at = buf.index(b"\n")
-                        if at > MAX_REQUEST:
+                        if at > MAX_CLIPBOARD_IMAGE_FRAME:
                             raise RequestError("Clipboard frame is too large.")
                         frame = json.loads(buf[:at])
                         del buf[:at + 1]
@@ -797,31 +1320,29 @@ def clipboard_stream():
                                 data = clipboard_text(value)
                                 put_clipboard(value, copy, env)
                                 echoes.append((sha256(data).digest(), time.monotonic() + 3))
+                            elif kind == "clipboard-image" and ready and frame.get("mime") == "image/png":
+                                raw, digest_hex = clipboard_image_bytes(frame.get("data"), frame.get("sha256"))
+                                put_clipboard_image(raw, env)
+                                echoes.append((bytes.fromhex(digest_hex), time.monotonic() + 6))
                         elif kind == "ready":
-                            ready = True
-                            send_clipboard_frame("ready")
+                            restart_failures = 0
+                            if not ready:
+                                ready = True
+                                send_clipboard_frame("ready")
                         elif kind == "clipboard" and ready:
                             value = frame.get("text")
                             digest = sha256(clipboard_text(value)).digest()
-                            now = time.monotonic()
-                            while echoes and echoes[0][1] < now:
-                                echoes.popleft()
-                            match = next((entry for entry in echoes if entry[0] == digest), None)
-                            if match is None:
+                            if not clipboard_echo(echoes, digest):
                                 send_clipboard_frame("clipboard", text=value)
-                            else:
-                                echoes.remove(match)
-                    if len(buf) > MAX_REQUEST:
+                        elif kind == "clipboard-image" and ready and frame.get("mime") == "image/png":
+                            raw, digest_hex = clipboard_image_bytes(frame.get("data"), frame.get("sha256"))
+                            if not clipboard_echo(echoes, bytes.fromhex(digest_hex)):
+                                send_clipboard_frame("clipboard-image", mime="image/png",
+                                                     sha256=digest_hex, data=frame.get("data"))
+                    if len(buf) > MAX_CLIPBOARD_IMAGE_FRAME:
                         raise RequestError("Clipboard frame is too large.")
         finally:
-            if watch.poll() is None:
-                watch.terminate()
-                try:
-                    watch.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    watch.kill()
-                    watch.wait()
-            watch.stdout.close()
+            _stop_watch(watch)
 
 
 def build_project(project, directory):
@@ -1479,8 +2000,10 @@ def setup_hint(release=OS_RELEASE):
         package_manager, command = "omarchy", "omarchy pkg add gliff"
     elif shutil.which("pacman"):
         package_manager = "pacman"
-        if shutil.which("yay") or shutil.which("paru"):
-            command = "yay -S gliff"
+        for helper in ("yay", "paru"):
+            if shutil.which(helper):
+                command = f"{helper} -S gliff"
+                break
     elif shutil.which("apt-get"):
         package_manager = "debian"
     elif shutil.which("dnf"):
@@ -1506,6 +2029,88 @@ def desktop_status():
             except OSError:
                 continue
     return "needsHyprland"
+
+
+def _layout_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    return value
+
+
+def logical_monitor_frame(monitor):
+    """Logical pixels. hyprctl width and height are physical; x and y are already logical."""
+    if not isinstance(monitor, dict):
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    try:
+        width = _layout_number(monitor["width"])
+        height = _layout_number(monitor["height"])
+        x = _layout_number(monitor["x"])
+        y = _layout_number(monitor["y"])
+    except KeyError as error:
+        raise RequestError("Hyprland monitor layout is unavailable.") from error
+    scale = monitor.get("scale", 1)
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)):
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    if scale <= 0:
+        scale = 1
+    return (
+        int(round(x)),
+        int(round(y)),
+        int(round(width / scale)),
+        int(round(height / scale)),
+    )
+
+
+def vertical_span(ranges, origin, length):
+    """Integers 0...100 of the box height covered by the union of vertical ranges."""
+    if not ranges or length <= 0:
+        return 0, 100
+    top = min(start for start, _end in ranges)
+    bottom = max(end for _start, end in ranges)
+    start = max(0, min(100, (top - origin) * 100 // length))
+    end = max(0, min(100, (bottom - origin) * 100 // length))
+    if end <= start:
+        return 0, 100
+    return start, end
+
+
+def geometry_from_monitors(monitors):
+    if not isinstance(monitors, list) or not monitors:
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    frames = [logical_monitor_frame(monitor) for monitor in monitors]
+    min_x = min(frame[0] for frame in frames)
+    min_y = min(frame[1] for frame in frames)
+    max_x = max(frame[0] + frame[2] for frame in frames)
+    max_y = max(frame[1] + frame[3] for frame in frames)
+    box_height = max_y - min_y
+    left = [(frame[1], frame[1] + frame[3]) for frame in frames if frame[0] == min_x]
+    right = [(frame[1], frame[1] + frame[3]) for frame in frames if frame[0] + frame[2] == max_x]
+    left_start, left_end = vertical_span(left, min_y, box_height)
+    right_start, right_end = vertical_span(right, min_y, box_height)
+    return {
+        "width": max_x - min_x,
+        "height": box_height,
+        "leftStart": left_start,
+        "leftEnd": left_end,
+        "rightStart": right_start,
+        "rightEnd": right_end,
+    }
+
+
+def input_geometry():
+    env = graphical_environment()
+    hyprctl = shutil.which("hyprctl", path=env.get("PATH"))
+    if not hyprctl:
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    try:
+        completed = subprocess.run(
+            [hyprctl, "monitors", "-j"],
+            capture_output=True, text=True, timeout=4, check=False, env=env,
+        )
+        monitors = json.loads(completed.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeError) as error:
+        raise RequestError("Hyprland monitor layout is unavailable.") from error
+    return geometry_from_monitors(monitors)
 
 
 AGENT_COMMANDS = {
@@ -1547,14 +2152,18 @@ def request(payload):
         raise RequestError("Update the Mac and Linux components to the same protocol version.")
     action = payload.get("action")
     if action == "pair":
+        clipboard_mode = None
         try:
-            clipboard_tools()
-            clipboard_available = True
+            clipboard_mode = clipboard_tools().mode
         except (OSError, RequestError, subprocess.SubprocessError):
-            clipboard_available = False
+            pass
+        capabilities = {"clipboardAvailable": clipboard_mode is not None,
+                        "clipboardImageAvailable": clipboard_mode in {"wayland", "headless"}}
+        if clipboard_mode is not None:
+            capabilities["clipboardMode"] = clipboard_mode
         return {"name": socket.gethostname(), "system": "Linux",
                 "projects": [display(item) for item in projects()], "volumes": storage(),
-                "desktopStatus": desktop_status(), "clipboardAvailable": clipboard_available,
+                "desktopStatus": desktop_status(), **capabilities,
                 "jobProtocol": 1, "transferProtocol": 1}
     if action in {"job-start", "job-list", "job-status", "job-cancel", "job-artifact"}:
         return job_request(action, payload)
@@ -1564,7 +2173,7 @@ def request(payload):
             raise RequestError("Sign in to Hyprland on Linux, then try Open Desktop again.")
         server = shutil.which("gliff-server")
         if not server:
-            raise RequestError("Install Gliff on this Linux device to open its desktop.")
+            raise RequestError("Set up Linux desktop sharing before using Open Desktop. Choose All controls on your Mac for setup instructions.")
         version = subprocess.run([server, "--version"], capture_output=True, text=True, timeout=3, check=True)
         reply = {"title": version.stdout.strip()}
         if probe := shutil.which("gliff-probe"):
@@ -1573,6 +2182,8 @@ def request(payload):
                 outputs = re.findall(r"^\s*wl_output ([A-Za-z0-9_.-]+) ", displays.stdout, re.MULTILINE)
                 reply["desktopOutput"] = next((name for name in outputs if not name.startswith("gliff-")), None)
         return reply
+    if action == "input-geometry":
+        return input_geometry()
     if action == "open-link":
         open_desktop(browser_url(payload.get("url")))
         return {}
@@ -1655,6 +2266,9 @@ def main():
         except (EOFError, OSError, ValueError, AttributeError, RequestError, subprocess.SubprocessError):
             pass
         return
+    if sys.argv[1:2] in (["--copy"], ["--paste"]):
+        run_headless_clipboard(sys.argv[1] == "--copy", sys.argv[2:])
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--download":
         try:
             token = ticket_id(sys.argv[2])
@@ -1669,6 +2283,8 @@ def main():
         args = sys.argv[1:]
         if args in (["--upload"], ["--upload-ticket"]):
             result = upload_file(durable=args == ["--upload-ticket"])
+            if args == ["--upload-ticket"] and result.get("path"):
+                stage_landed_file_clipboard(result["path"])
         elif len(args) in {2, 3} and args[0] == "--queue":
             result = {"handoffs": [queue_for_mac(args[1], args[2] if len(args) == 3 else None)]}
         else:

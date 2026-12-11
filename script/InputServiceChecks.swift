@@ -1,3 +1,5 @@
+import Foundation
+
 @main
 struct InputServiceChecks {
     static func main() {
@@ -78,6 +80,113 @@ struct InputServiceChecks {
         precondition((try? InputLayout(text: linksOnly, mac: "studio"))?.edge == .right)
         let unexpectedLink = config.replacingOccurrences(of: "right = linux", with: "up = linux")
         precondition((try? InputLayout(text: unexpectedLink, mac: "studio")) == nil)
+
+        let ranged = """
+        section: links
+          linux:
+            left(0,74) = studio
+          studio:
+            right = linux # Use the current layout
+        end
+        section: options
+          switchDelay = 100
+          keystroke(control+alt+Escape) = switchToScreen(studio)
+        end
+        """
+        let rangedLayout = try! InputLayout(text: ranged, mac: "studio")
+        precondition(rangedLayout.edge == .right)
+        let flippedRange = rangedLayout.setting(.left)
+        precondition(flippedRange.contains("right(0,74) = studio"))
+        precondition(flippedRange.contains("left = linux # Use the current layout"))
+        precondition(!flippedRange.contains("relativeMouseMoves"))
+        precondition(flippedRange.contains("switchDelay = 100"))
+        precondition(flippedRange.components(separatedBy: "keystroke(").count == 2)
+        precondition(try! InputLayout(text: flippedRange, mac: "studio").setting(.right) == ranged)
+        let otherEdge = """
+        section: links
+          studio:
+            left = linux
+          linux:
+            right(12,90) = studio
+        end
+        """
+        precondition(try! InputLayout(text: otherEdge, mac: "studio").edge == .left)
+        for broken in ["left(74,0)", "left(12,12)", "left(0,101)", "left(0, 74)", "left()", "up(0,74)", "left(0,74,80)"] {
+            let rejected = ranged.replacingOccurrences(of: "left(0,74)", with: broken)
+            precondition((try? InputLayout(text: rejected, mac: "studio")) == nil)
+        }
+        precondition(try! InputLayout(text: ranged.replacingOccurrences(of: "left(0,74)", with: "left(0,100)"), mac: "studio").edge == .right)
+
+        let geometry = InputGeometry(leftStart: 0, leftEnd: 74, rightStart: 12, rightEnd: 90, width: 3200, height: 1080)
+        let rightFacing = geometry!.linuxSpan(facing: .right)
+        let leftFacing = geometry!.linuxSpan(facing: .left)
+        precondition(rightFacing.start == 0 && rightFacing.end == 74)
+        precondition(leftFacing.start == 12 && leftFacing.end == 90)
+        precondition(InputGeometry(leftStart: 0, leftEnd: 100, rightStart: 0, rightEnd: 100, width: 1920, height: 1080) != nil)
+        precondition(InputGeometry(leftStart: 74, leftEnd: 74, rightStart: 0, rightEnd: 100, width: 1, height: 1) == nil)
+        precondition(InputGeometry(leftStart: 0, leftEnd: 101, rightStart: 0, rightEnd: 100, width: 1, height: 1) == nil)
+        let partial = layout.rewritingLinks(.right, geometry: geometry!)
+        precondition(partial.contains("    left(0,74) = studio"))
+        precondition(partial.contains("    right = linux # Use the current layout"))
+        precondition(!partial.contains("right("))
+        precondition(partial.contains("switchDelay = 100"))
+        let facingRight = layout.rewritingLinks(.left, geometry: geometry!)
+        precondition(facingRight.contains("    right(12,90) = studio"))
+        precondition(facingRight.contains("    left = linux # Use the current layout"))
+        precondition(!facingRight.contains("left("))
+        let full = InputGeometry(leftStart: 0, leftEnd: 100, rightStart: 0, rightEnd: 100, width: 3200, height: 1080)!
+        let wholeEdge = layout.rewritingLinks(.right, geometry: full)
+        precondition(wholeEdge.contains("    left = studio"))
+        precondition(!wholeEdge.contains("left("))
+        precondition(!wholeEdge.contains("right("))
+        let macPartial = """
+        section: links
+          linux:
+            left = studio
+          studio:
+            right(5,40) = linux
+        end
+        """
+        let cleared = try! InputLayout(text: macPartial, mac: "studio").rewritingLinks(.right, geometry: full)
+        precondition(cleared.contains("right = linux"))
+        precondition(!cleared.contains("("))
+
+        let withoutRelative = layout.disablingRelativeMouseMoves()
+        precondition(withoutRelative.components(separatedBy: "section: options").count == 2)
+        precondition(withoutRelative.components(separatedBy: "relativeMouseMoves").count == 2)
+        precondition(withoutRelative.contains("relativeMouseMoves = false"))
+        precondition(withoutRelative.contains("switchDelay = 100"))
+        precondition(withoutRelative.components(separatedBy: "keystroke(").count == 2)
+        let stableRelative = try! InputLayout(text: withoutRelative, mac: "studio").disablingRelativeMouseMoves()
+        precondition(stableRelative == withoutRelative)
+        let turnedOn = withoutRelative.replacingOccurrences(of: "relativeMouseMoves = false", with: "relativeMouseMoves = true")
+        let turnedOff = try! InputLayout(text: turnedOn, mac: "studio").disablingRelativeMouseMoves()
+        precondition(turnedOff.contains("relativeMouseMoves = false"))
+        precondition(!turnedOff.contains("relativeMouseMoves = true"))
+        precondition(turnedOff.contains("switchDelay = 100"))
+        precondition(try! InputLayout(text: turnedOff, mac: "studio").disablingRelativeMouseMoves() == turnedOff)
+        let linksOnlyLayout = try! InputLayout(text: linksOnly, mac: "studio")
+        let addedOptions = linksOnlyLayout.disablingRelativeMouseMoves()
+        precondition(addedOptions.components(separatedBy: "section: options").count == 2)
+        precondition(addedOptions.contains("relativeMouseMoves = false"))
+        precondition(try! InputLayout(text: addedOptions, mac: "studio").edge == .right)
+        precondition(try! InputLayout(text: addedOptions, mac: "studio").disablingRelativeMouseMoves() == addedOptions)
+
+        let aligned = try! InputLayout(text: partial, mac: "studio").disablingRelativeMouseMoves()
+        let alignedAgain = try! InputLayout(text: aligned, mac: "studio")
+        let realigned = try! InputLayout(text: alignedAgain.rewritingLinks(.right, geometry: geometry!), mac: "studio")
+            .disablingRelativeMouseMoves()
+        precondition(realigned == aligned)
+
+        let geometryReply = try! JSONDecoder().decode(PeerReply.self, from: Data("""
+        {"version":1,"ok":true,"leftStart":0,"leftEnd":74,"rightStart":12,"rightEnd":90,"width":3200,"height":1080}
+        """.utf8))
+        precondition(geometryReply.leftStart == 0 && geometryReply.leftEnd == 74)
+        precondition(geometryReply.rightStart == 12 && geometryReply.rightEnd == 90)
+        precondition(geometryReply.width == 3200 && geometryReply.height == 1080)
+        let oldReply = try! JSONDecoder().decode(PeerReply.self, from: Data(#"{"version":1,"ok":true,"system":"Linux"}"#.utf8))
+        precondition(oldReply.leftStart == nil && oldReply.rightEnd == nil && oldReply.width == nil && oldReply.height == nil)
+
         let healthy = CitadelActivity(reviews: 0, workspaceFreeGiB: 699)
         let attention = CitadelActivity(reviews: 2, workspaceFreeGiB: 14)
         precondition(!healthy.needsAttention)

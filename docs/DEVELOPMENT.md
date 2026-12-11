@@ -4,7 +4,7 @@
 
 - `./script/build_and_run.sh --verify` builds and opens the workspace app.
 - `./script/build_and_run.sh --install` installs the app and its user login launcher.
-- `./script/build_and_run.sh --package` emits `dist/Handoff Fox.zip` for local testing.
+- `./script/build_and_run.sh --package` emits `dist/Fox Ferry.zip` for local testing.
 - `./script/install_peer.sh` and `./script/install_omarchy.sh` install the Linux-side receiver and tray when run on Linux.
 
 The Mac menu uses SwiftUI and AppKit. The Linux tray uses GTK 4 and D-Bus. The versioned receiver protocol runs over verified OpenSSH. The Mac app ships **Open Desktop** as a bundled viewer built from mac-gliff, with its runtime and third-party notices.
@@ -15,7 +15,7 @@ The Mac panel, Omarchy tray card, and [motion previews](../previews/fox-motion.h
 
 ## Update upstream components
 
-Open Desktop builds from a checksum-pinned mac-gliff source release and ships inside the Handoff Fox app as a hidden helper. There is no separate viewer app to install. `dependencies/mac-gliff-window-title.patch` adds the Handoff Fox window title, Actual Size and reconnect behavior. Retest both scaling modes, pointer alignment and reconnect after an outage when updating the patch. `dependencies/mac-gliff-event-frames.patch` is applied after it: a relay thread wakes the GTK main loop once per decoded frame, replacing upstream's fixed 8 ms poll, so an idle desktop costs no main-loop wake-ups. Retest that the picture keeps updating, that tabs switch and that reconnects do not leave stale sessions when updating either patch. Streaming and input use the upstream viewer and Linux server.
+Open Desktop builds from a checksum-pinned mac-gliff source release and ships inside the Fox Ferry app as a hidden helper. There is no separate viewer app to install. `dependencies/mac-gliff-window-title.patch` adds the Fox Ferry window title, Actual Size and reconnect behavior. Retest both scaling modes, pointer alignment and reconnect after an outage when updating the patch. `dependencies/mac-gliff-event-frames.patch` is applied after it: a relay thread wakes the GTK main loop once per decoded frame, replacing upstream's fixed 8 ms poll, so an idle desktop costs no main-loop wake-ups. Retest that the picture keeps updating, that tabs switch and that reconnects do not leave stale sessions when updating either patch. Streaming and input use the upstream viewer and Linux server.
 
 Use `./script/install_mac_gliff.sh --latest` to check for a new release. Review the source, update the source release and checksums in `dependencies/mac-gliff.json`, and package with `./script/build_and_run.sh --package`. The build checks that both patches apply before compiling. Smoke-test Mirror, Private Screen, keyboard and reconnect against the Linux server version before publishing. [mac-gliff releases](https://github.com/teomurgi/mac-gliff/releases) · [Linux Gliff upstream](https://github.com/omacom/gliff)
 
@@ -98,7 +98,7 @@ To prepare the public installer after Developer ID becomes available, inventory 
 Start on the Linux machine, from a checkout of this repository:
 
 ```sh
-./script/verify_distro.sh --report handoff-fox-distro.md
+./script/verify_distro.sh --report fox-ferry-distro.md
 ```
 
 It runs the receiver over the same JSON interface the Mac uses (`pair`, `job-list`, `agents`, `setup-hint`), so the answers are the ones a Mac will get rather than a shell impression of them. It reports the distribution, the session type, and the compositor it saw, records each host-side stage as pass or fail with the message behind the failure, and exits non-zero when a stage fails. Keep the report: it is the evidence line the support matrix needs.

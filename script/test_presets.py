@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run isolated Handoff Fox preset-saving regressions with unittest."""
+"""Run isolated Fox Ferry preset-saving regressions with unittest."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json

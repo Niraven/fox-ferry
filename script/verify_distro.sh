@@ -91,7 +91,7 @@ fi
 
 case "$(field "$pair_reply" desktopStatus)" in
     ready) record "Desktop session visible to the receiver" "pass" "ready" ;;
-    needsGliff) record "Desktop session visible to the receiver" "fail" "needsGliff: install the Gliff viewer, see the setup hint" ;;
+    needsGliff) record "Desktop session visible to the receiver" "fail" "set up the Linux desktop sharing server; see the setup hint" ;;
     needsHyprland) record "Desktop session visible to the receiver" "fail" "needsHyprland: no Hyprland socket in this session" ;;
     "") record "Desktop session visible to the receiver" "fail" "no desktopStatus in the pair reply" ;;
     *) record "Desktop session visible to the receiver" "fail" "$(field "$pair_reply" desktopStatus)" ;;
@@ -129,14 +129,14 @@ fi
 
 hint="$(request setup-hint)"
 if printf '%s' "$hint" | grep -q '"gliffInstalled": true'; then
-    record "Gliff viewer installed" "pass" "$(field "$hint" packageManager) package manager"
+    record "Linux desktop sharing server installed" "pass" "$(field "$hint" packageManager) package manager"
 else
     install="$(field "$hint" command)"
-    record "Gliff viewer installed" "fail" "$(clean "${install:-no install command for this distribution; build from source}")"
+    record "Linux desktop sharing server installed" "fail" "$(clean "${install:-no install command for this distribution; build from source}")"
 fi
 
 {
-    printf '# Handoff Fox distribution check\n\n'
+    printf '# Fox Ferry distribution check\n\n'
     printf -- '- Distribution: %s\n' "$distro"
     printf -- '- Session: %s\n' "$session"
     printf -- '- Compositor: %s\n' "$compositor"

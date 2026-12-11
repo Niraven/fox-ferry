@@ -1,7 +1,7 @@
-diff --git a/README.md b/README.md
+diff --git c/README.md w/README.md
 index 3a23134..2e3d192 100644
---- a/README.md
-+++ b/README.md
+--- c/README.md
++++ w/README.md
 @@ -214,6 +214,15 @@ on my own systems) in `doc/xkb/keycodes/win`.
  The same issue of keycodes applies here; see `doc/xkb/keycodes/mac` for
  a usable configuration.
@@ -18,11 +18,11 @@ index 3a23134..2e3d192 100644
  ###### Generating custom keycode sections
  
  If everything is still broken, using `waynergy-mapper -x $NAME` will generate
-diff --git a/include/macos_keymap.h b/include/macos_keymap.h
+diff --git c/include/macos_keymap.h w/include/macos_keymap.h
 new file mode 100644
 index 0000000..4517970
 --- /dev/null
-+++ b/include/macos_keymap.h
++++ w/include/macos_keymap.h
 @@ -0,0 +1,12 @@
 +#ifndef WAYNERGY_MACOS_KEYMAP_H
 +#define WAYNERGY_MACOS_KEYMAP_H
@@ -36,10 +36,30 @@ index 0000000..4517970
 +char *compile_default_keymap(void);
 +
 +#endif
-diff --git a/meson.build b/meson.build
+diff --git c/include/uSynergy.h w/include/uSynergy.h
+index 50ae28e..de9a501 100644
+--- c/include/uSynergy.h
++++ w/include/uSynergy.h
+@@ -308,6 +308,7 @@ by the application.
+ @param size			Size of clipboard data
+ **/
+ typedef void		(*uSynergyClipboardCallback)(uSynergyCookie cookie, enum uSynergyClipboardId id, enum uSynergyClipboardFormat format, const uint8_t *data, uint32_t size);
++typedef void		(*uSynergyDisconnectCallback)(uSynergyCookie cookie);
+ 
+ 
+ #define SYN_DATA_START 1
+@@ -348,6 +349,7 @@ typedef struct uSynergyContext
+ 	uSynergyKeyboardCallback		m_keyboardCallback;								/* Callback for keyboard events */
+ 	uSynergyJoystickCallback		m_joystickCallback;								/* Callback for joystick events */
+ 	uSynergyClipboardCallback		m_clipboardCallback;							/* Callback for clipboard events */
++	uSynergyDisconnectCallback		m_disconnectCallback;							/* Callback for live disconnects */
+ 
+ 	/* State data, used internall by client, initialized by uSynergyInit() */
+ 	enum uSynergyError 						m_lastError; /* last error code which may have triggered a lost connection */
+diff --git c/meson.build w/meson.build
 index 56f3db6..9068267 100644
---- a/meson.build
-+++ b/meson.build
+--- c/meson.build
++++ w/meson.build
 @@ -9,6 +9,7 @@ src_c = files(
    'src/wl_idle_kde.c',
    'src/wl_idle_ext.c',
@@ -63,11 +83,11 @@ index 56f3db6..9068267 100644
  executable(
    'waynergy', 
    src_c, 
-diff --git a/src/macos_keymap.c b/src/macos_keymap.c
+diff --git c/src/macos_keymap.c w/src/macos_keymap.c
 new file mode 100644
 index 0000000..3fb80a3
 --- /dev/null
-+++ b/src/macos_keymap.c
++++ w/src/macos_keymap.c
 @@ -0,0 +1,172 @@
 +#include "macos_keymap.h"
 +
@@ -241,10 +261,73 @@ index 0000000..3fb80a3
 +	xkb_context_unref(ctx);
 +	return str;
 +}
-diff --git a/src/wayland.c b/src/wayland.c
+diff --git c/src/main.c w/src/main.c
+index fa69944..c7ce0a1 100644
+--- c/src/main.c
++++ w/src/main.c
+@@ -120,6 +120,14 @@ void wl_output_update_cb(struct wlContext *context)
+ 	uSynergyUpdateRes(&synContext, width, height);
+ 	wlResUpdate(&wlContext, width, height);
+ }
++static void syn_disconnect_cb(uSynergyCookie cookie)
++{
++	(void)cookie;
++	if (wlContext.input.key_press_state) {
++		wlKeyReleaseAll(&wlContext);
++	}
++}
++
+ static void syn_active_cb(uSynergyCookie cookie, bool active)
+ {
+ 	size_t i;
+@@ -294,6 +302,7 @@ opterror:
+ 	synContext.m_keyboardCallback = syn_key_cb;
+ 	synContext.m_screensaverCallback = syn_screensaver_cb;
+ 	synContext.m_screenActiveCallback = syn_active_cb;
++	synContext.m_disconnectCallback = syn_disconnect_cb;
+ 	/* wayland context events */
+ 	wlContext.on_output_update = man_geom ? NULL : wl_output_update_cb;
+ 	/* set up clipboard */
+diff --git c/src/net.c w/src/net.c
+index b446325..af9eb05 100644
+--- c/src/net.c
++++ w/src/net.c
+@@ -320,6 +320,10 @@ bool synNetDisconnect(struct synNetContext *snet_ctx)
+ 	close(snet_ctx->fd);
+ 	snet_ctx->fd = -1;
+ 	snet_ctx->syn_ctx->m_connected = false;
++	snet_ctx->syn_ctx->m_isCaptured = false;
++	if (snet_ctx->syn_ctx->m_disconnectCallback != NULL) {
++		snet_ctx->syn_ctx->m_disconnectCallback(snet_ctx->syn_ctx->m_cookie);
++	}
+ 	return true;
+ }
+ 
+diff --git c/src/uSynergy.c w/src/uSynergy.c
+index 8c3da08..6eaf8f6 100644
+--- c/src/uSynergy.c
++++ w/src/uSynergy.c
+@@ -131,6 +131,7 @@ static bool sAddUInt32(uSynergyContext *context, uint32_t value)
+ **/
+ static void sSetDisconnected(uSynergyContext *context, enum uSynergyError err)
+ {
++	bool was_connected = context->m_connected || context->m_isCaptured;
+ 	context->m_connected		= false;
+ 	context->m_hasReceivedHello = false;
+ 	context->m_isCaptured		= false;
+@@ -138,6 +139,8 @@ static void sSetDisconnected(uSynergyContext *context, enum uSynergyError err)
+ 	context->m_replyCur			= context->m_replyBuffer + 4;
+ 	context->m_sequenceNumber	= 0;
+ 	context->m_lastError = err;
++	if (err != USYNERGY_ERROR__INIT && was_connected && context->m_disconnectCallback != 0L)
++		context->m_disconnectCallback(context->m_cookie);
+ }
+ 
+ /**
+diff --git c/src/wayland.c w/src/wayland.c
 index 7d91bcd..034856a 100644
---- a/src/wayland.c
-+++ b/src/wayland.c
+--- c/src/wayland.c
++++ w/src/wayland.c
 @@ -13,6 +13,7 @@
  #include "ssb.h"
  #include "xmem.h"
@@ -266,10 +349,10 @@ index 7d91bcd..034856a 100644
  	free(ctx->kb_map);
  	ctx->kb_map = buf;
  	buf = NULL;
-diff --git a/src/wl_input.c b/src/wl_input.c
+diff --git c/src/wl_input.c w/src/wl_input.c
 index 8a245a6..95473ac 100644
---- a/src/wl_input.c
-+++ b/src/wl_input.c
+--- c/src/wl_input.c
++++ w/src/wl_input.c
 @@ -3,6 +3,7 @@
  #include <stdbool.h>
  #include "log.h"
@@ -374,10 +457,10 @@ index 8a245a6..95473ac 100644
  		return;
  	}
  	wlKeyRaw(ctx, key, state);
-diff --git a/src/wl_input_wlr.c b/src/wl_input_wlr.c
+diff --git c/src/wl_input_wlr.c w/src/wl_input_wlr.c
 index 2dee4b2..efc8ff7 100644
---- a/src/wl_input_wlr.c
-+++ b/src/wl_input_wlr.c
+--- c/src/wl_input_wlr.c
++++ w/src/wl_input_wlr.c
 @@ -39,8 +39,15 @@ static void key(struct wlInput *input, int key, int state)
  	xkb_mod_mask_t latched = xkb_state_serialize_mods(input->xkb_state, XKB_STATE_MODS_LATCHED);
  	xkb_mod_mask_t locked = xkb_state_serialize_mods(input->xkb_state, XKB_STATE_MODS_LOCKED);
@@ -396,11 +479,11 @@ index 2dee4b2..efc8ff7 100644
  	wlDisplayFlush(input->wl_ctx);
  }
  
-diff --git a/test/macos_keymap.c b/test/macos_keymap.c
+diff --git c/test/macos_keymap.c w/test/macos_keymap.c
 new file mode 100644
 index 0000000..639f35e
 --- /dev/null
-+++ b/test/macos_keymap.c
++++ w/test/macos_keymap.c
 @@ -0,0 +1,58 @@
 +#include <assert.h>
 +#include <stdlib.h>

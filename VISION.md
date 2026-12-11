@@ -1,6 +1,6 @@
-# Handoff Fox vision
+# Fox Ferry vision
 
-Handoff Fox makes a Linux machine feel like part of your Mac workspace. Open the desktop where you left it, move a file without hunting for an address or folder, or pick up a saved project from the menu bar.
+Fox Ferry makes a Linux machine feel like part of your Mac workspace. Open the desktop where you left it, move a file without hunting for an address or folder, or pick up a saved project from the menu bar.
 
 ## Who it’s for
 

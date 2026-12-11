@@ -51,7 +51,11 @@ class VerifyDistroTests(unittest.TestCase):
         self.assertIn("- Distribution: ", text)
         self.assertIn("- Session: ", text)
         hostname = os.uname().nodename
-        self.assertNotIn(hostname, text, "the report should not name the host")
+        # A stock machine can share its hostname with its distribution and package
+        # manager. Those fields are expected to identify the software.
+        identity_fields = ("- Distribution: ", "| Linux desktop sharing server installed |")
+        other_rows = "\n".join(line for line in text.splitlines() if not line.startswith(identity_fields))
+        self.assertNotIn(hostname, other_rows, "the report should not name the host")
 
     def test_a_missing_receiver_still_produces_a_report(self):
         run = self.run_check(self.root / "absent.py")

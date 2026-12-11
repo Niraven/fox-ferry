@@ -1,6 +1,6 @@
-# Contributing to Handoff Fox
+# Contributing to Fox Ferry
 
-Handoff Fox has two halves that fail differently. The Mac app is SwiftUI and AppKit. The Linux side is a Python receiver, a GTK tray, and a few installer scripts. Most changes touch one half, and a few change what both sides agree on: the receiver protocol in [docs/PROTOCOL.md](docs/PROTOCOL.md), pairing, transfers, and jobs. Those need both check suites.
+Fox Ferry has two halves that fail differently. The Mac app is SwiftUI and AppKit. The Linux side is a Python receiver, a GTK tray, and a few installer scripts. Most changes touch one half, and a few change what both sides agree on: the receiver protocol in [docs/PROTOCOL.md](docs/PROTOCOL.md), pairing, transfers, and jobs. Those need both check suites.
 
 ## Repository layout
 
@@ -59,4 +59,4 @@ When a change alters what users can do or what has been verified, update the doc
 - Are there tests for the failure path, not only the happy one? Interrupted transfers, lost acknowledgments, and dead workers are the cases this project cares about.
 - Does the vocabulary match? Transfer tickets, receipts, presets, jobs, and artifacts mean specific things here.
 
-[Report a bug](https://github.com/Niraven/handoff-fox/issues/new?template=bug_report.md) · [Request a feature](https://github.com/Niraven/handoff-fox/issues/new?template=feature_request.md) · [Security policy](SECURITY.md)
+[Report a bug](https://github.com/Niraven/fox-ferry/issues/new?template=bug_report.md) · [Request a feature](https://github.com/Niraven/fox-ferry/issues/new?template=feature_request.md) · [Security policy](SECURITY.md)
