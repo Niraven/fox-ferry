@@ -337,7 +337,7 @@ def queue_for_mac(kind, value=None):
         selected = Path(value)
         item["name"] = file_name(selected.name)
         try:
-            fd = os.open(selected, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = os.open(selected, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK)
         except OSError as error:
             raise RequestError("Choose a regular file.") from error
         try:
@@ -509,6 +509,8 @@ def acknowledge_handoff(token):
                     old.unlink(missing_ok=True)
                 return remember_acknowledgment(receipts, token, "confirmed")
             if kind == "link":
+                return remember_acknowledgment(receipts, token, "dispatched")
+            if kind in {"desktop", "projects"}:
                 return remember_acknowledgment(receipts, token, "dispatched")
             queued = None
         # A retry after a lost reply resolves to the record the first attempt

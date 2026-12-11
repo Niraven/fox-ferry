@@ -42,4 +42,8 @@ The first audience is people who work on a Mac and keep a Linux desktop or works
 - If the CLI row advances, prototype status events from one runtime. Carry only the device, project, task ID, state, and a link to its own UI. Compare it with opening the existing Linux job for logs or artifacts.
 - Measure how often users finish a cross-device task without opening a file manager, terminal, or remote desktop. That should guide which actions earn a place in the fox.
 
+## Evaluated and not planned
+
+- **AirDrop via Omdrop.** Omdrop is a Linux-side AirDrop implementation, not a macOS app. On Citadel's Intel radio it runs in exclusive mode, which takes Wi-Fi, Tailscale, SSH, and the ferry offline while it is visible. Fox Ferry keeps verified SSH as its transport. The useful interaction patterns (per-transfer consent, a time-boxed receive window, capacity-aware size limits) are future UX work, not a second transport.
+
 [Try the source preview](SETUP.md) · [Share feedback about your setup](https://github.com/Niraven/fox-ferry/issues/new?template=preview-feedback.md)

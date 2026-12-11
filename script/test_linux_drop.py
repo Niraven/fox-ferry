@@ -106,6 +106,21 @@ class DropPreparationTests(unittest.TestCase):
                              ["docs/assets/logo.txt", "docs/readme.md", "notes.txt"])
             self.assertEqual(bundle.read("docs/readme.md"), b"# readme")
 
+    def test_folder_archives_use_zip64_for_large_members(self):
+        folder = self.folder("project", {"notes.txt": "hello"})
+        real_open = zipfile.ZipFile.open
+        calls = []
+
+        def recording_open(self, name, mode="r", *args, **kwargs):
+            calls.append((name, mode, kwargs))
+            return real_open(self, name, mode, *args, **kwargs)
+
+        with mock.patch.object(zipfile.ZipFile, "open", recording_open):
+            prepared = self.keep(desktop_link.prepare_drop_paths([folder]))
+        self.assertTrue(prepared)
+        self.assertTrue(calls)
+        self.assertTrue(all(call[2].get("force_zip64") is True for call in calls), calls)
+
     def test_symlinks_inside_folder_are_skipped(self):
         outside = self.root / "outside"
         outside.mkdir()

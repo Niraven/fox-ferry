@@ -208,7 +208,7 @@ def zip_folder(folder, max_bytes):
                     fst = os.fstat(child_fd)
                     if not stat_mod.S_ISREG(fst.st_mode):
                         raise ValueError(f"{name} changed while preparing the ZIP.")
-                    with bundle.open(rel, "w") as out:
+                    with bundle.open(rel, "w", force_zip64=True) as out:
                         while True:
                             chunk = os.read(child_fd, 262_144)
                             if not chunk:

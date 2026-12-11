@@ -202,6 +202,19 @@ class TransferReceiptTests(unittest.TestCase):
         self.assertFalse(unknown["ok"], unknown)
         self.assertIn("no longer known", unknown["error"])
 
+    def test_desktop_and_project_acks_are_dispatched_not_unknown(self):
+        for kind in ("desktop", "projects"):
+            item = self.invoke(["--queue", kind], b"")["handoffs"][0]
+            self.assertEqual(self.request("ack", item["id"])["acknowledged"], "dispatched")
+            self.assertEqual(self.request("ack", item["id"])["acknowledged"], "dispatched")
+
+    def test_queue_rejects_a_fifo_without_waiting_for_a_writer(self):
+        fifo = self.root / "pipe"
+        os.mkfifo(fifo)
+        result = self.invoke(["--queue", "file", str(fifo)], b"")
+        self.assertFalse(result["ok"], result)
+        self.assertIn("regular file", result["error"])
+
     def test_a_replay_checks_the_file_is_still_there(self):
         ticket = uuid.uuid4().hex
         body = b"Delivered exactly once"
