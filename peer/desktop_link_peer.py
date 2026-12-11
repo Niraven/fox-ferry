@@ -2100,12 +2100,23 @@ def geometry_from_monitors(monitors):
     }
 
 
+UNIT_PATTERN = re.compile(r"[A-Za-z0-9_.@:{}.-]+\.service")
+
+
+def valid_input_unit(name):
+    """Reject globs, paths, and whitespace before a name reaches systemctl."""
+    return bool(UNIT_PATTERN.fullmatch(name))
+
+
 def user_command(arguments, timeout):
     """Run a user-session command read-only and treat a missing tool as an empty answer."""
+    env = graphical_environment()
+    if not env.get("XDG_RUNTIME_DIR"):
+        env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
     try:
         return subprocess.run(
             arguments, capture_output=True, text=True, timeout=timeout,
-            env=graphical_environment(), check=False,
+            env=env, check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -2119,7 +2130,7 @@ def input_unit():
     old constant for machines where systemd cannot answer.
     """
     override = os.environ.get("HANDOFF_FOX_INPUT_UNIT", "").strip()
-    if override:
+    if override and valid_input_unit(override):
         return override
     listed = user_command(
         ("systemctl", "--user", "list-units", "--type=service", "--state=running",

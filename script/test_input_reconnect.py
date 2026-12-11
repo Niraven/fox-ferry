@@ -78,6 +78,15 @@ class InputReconnectTests(unittest.TestCase):
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(self.restarts(), ["--user restart -- citadel-waynergy.service"])
 
+    def test_reconnect_ignores_an_invalid_environment_override(self):
+        for bad in ("*", "../evil.service", "waynergy.service/../x", "a b.service", "waynergy"):
+            with self.subTest(unit=bad):
+                answer = self.request(unit=bad,
+                                      units="citadel-waynergy.service loaded active running")
+                self.assertTrue(answer["ok"], answer)
+                self.assertIn("--user restart -- citadel-waynergy.service", self.log.read_text())
+                self.assertNotIn(f"--user restart -- {bad}", self.log.read_text())
+
     def test_reconnect_uses_the_exact_unit_when_running(self):
         answer = self.request(units=(
             "citadel-hermes.service loaded active running Hermes\n"
