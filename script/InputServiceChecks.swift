@@ -10,6 +10,10 @@ struct InputServiceChecks {
         precondition(InputStatus(serverRunning: true, tunnelRunning: false, connected: false).title == "Tunnel offline")
         let offline = InputStatus(serverRunning: true, tunnelRunning: true, connected: false)
         let online = InputStatus(serverRunning: true, tunnelRunning: true, connected: true)
+        let repairing = InputStatus(serverRunning: true, tunnelRunning: true, connected: true, reconnecting: true)
+        precondition(repairing.title == "Reconnecting keyboard sharing…")
+        precondition(!repairing.usable)
+        precondition(online.usable && !offline.usable)
         for previous in [nil, offline, online] {
             for next in [offline, online] {
                 precondition(next.justConnected(after: previous) == (previous == offline && next == online))
@@ -37,10 +41,20 @@ struct InputServiceChecks {
         precondition(!recovery.shouldRestart(for: newTunnel))
 
         // macOS can keep the same SSH process while the Linux input socket reconnects.
+        // One late lsof sample must not restart a session that already healed.
         let socketLost = InputLink(serverPID: "11", tunnelPID: "22", connected: false)
-        precondition(!recovery.shouldRestart(for: socketLost))
-        precondition(recovery.shouldRestart(for: newTunnel))
         precondition(!recovery.shouldRestart(for: newTunnel))
+        precondition(!recovery.shouldRestart(for: socketLost))
+        precondition(!recovery.shouldRestart(for: newTunnel))
+        // Two consecutive lost samples latch a restart once the socket is back.
+        precondition(!recovery.shouldRestart(for: socketLost, now: 20))
+        precondition(!recovery.shouldRestart(for: socketLost, now: 21))
+        precondition(recovery.shouldRestart(for: newTunnel, now: 22))
+        precondition(!recovery.shouldRestart(for: newTunnel, now: 23))
+        // A deferred restart keeps its latch for a later poll.
+        recovery.requestRestart()
+        recovery.deferRestart()
+        precondition(recovery.shouldRestart(for: newTunnel, now: 30))
 
         recovery.requestRestart()
         precondition(recovery.shouldRestart(for: newTunnel, now: 100))
@@ -51,6 +65,30 @@ struct InputServiceChecks {
         precondition(recovery.shouldRestart(for: newTunnel, now: 116))
         recovery.restartFailed(now: 116)
         precondition(!recovery.shouldRestart(for: newTunnel, now: 1_000))
+
+        // Automatic Linux recovery escalates 10/30/60s and then stops until a fresh accept.
+        var backoff = InputReconnectBackoff()
+        precondition(backoff.canAttempt)
+        precondition(backoff.failed() == 10)
+        precondition(backoff.failed() == 30)
+        precondition(backoff.failed() == 60)
+        precondition(backoff.failed() == 60)
+        precondition(!backoff.canAttempt)
+        backoff.reset()
+        precondition(backoff.canAttempt)
+        precondition(backoff.failed() == 10)
+
+        // Display realign, manual reconnect, and stale recovery share one kickstart window.
+        var fence = KickstartFence()
+        precondition(!fence.isQuiet(now: 100))
+        precondition(fence.allow(now: 100))
+        precondition(fence.isQuiet(now: 109))
+        precondition(!fence.allow(now: 109))
+        precondition(fence.allow(now: 110))
+        fence.record(now: 200)
+        precondition(fence.isQuiet(now: 205))
+        precondition(!fence.allow(now: 205))
+        precondition(fence.allow(now: 210))
 
         let config = """
         section: links
@@ -193,15 +231,64 @@ struct InputServiceChecks {
         let staleLog = staleDir.appendingPathComponent("deskflow.log")
         try! "accepted client connection\nfailed to accept secure socket\n".write(
             to: staleLog, atomically: true, encoding: .utf8)
-        precondition(InputService.sessionLooksStale(log: staleLog))
+        precondition(InputService.sessionStaleness(log: staleLog) == .stale)
         try! "failed to accept secure socket\naccepted client connection\n".write(
             to: staleLog, atomically: true, encoding: .utf8)
-        precondition(!InputService.sessionLooksStale(log: staleLog))
+        precondition(InputService.sessionStaleness(log: staleLog) == .fresh)
         try! "accepted client connection\nfailed to accept secure socket\n".write(
             to: staleLog, atomically: true, encoding: .utf8)
         try! FileManager.default.setAttributes(
             [.modificationDate: Date(timeIntervalSinceNow: -1_000)], ofItemAtPath: staleLog.path)
-        precondition(!InputService.sessionLooksStale(log: staleLog))
+        precondition(InputService.sessionStaleness(log: staleLog) == .fresh)
+
+        // An unreadable log is unknown, never a silent "healthy".
+        let missingLog = staleDir.appendingPathComponent("missing.log")
+        if case .unknown(let reason) = InputService.sessionStaleness(log: missingLog) {
+            precondition(reason.contains("missing.log"))
+        } else {
+            preconditionFailure("A missing log must not look healthy")
+        }
+        if case .unknown(let reason) = InputService.sessionStaleness(log: staleDir) {
+            // A directory is not a regular file, so recovery cannot read it.
+            precondition(reason.contains("regular file"))
+        } else {
+            preconditionFailure("A directory must not look healthy")
+        }
+
+        // A tail that starts mid-UTF-8 scalar must still decode.
+        precondition(!InputService.tailShowsStaleSession(Data()))
+        precondition(InputService.tailShowsStaleSession(
+            Data("accepted client connection\nfailed to accept secure socket\n".utf8)))
+        precondition(InputService.tailShowsStaleSession(
+            Data("accepted client connection\r\nfailed to accept secure socket\r\n".utf8)))
+        precondition(InputService.tailShowsStaleSession(
+            Data("nt connection\naccepted client connection\nfailed to accept secure socket\n".utf8)))
+        var splitScalar = Data("accepted client connection\n".utf8)
+        splitScalar.append(0xC3)
+        splitScalar.append(contentsOf: Data("failed to accept secure socket\n".utf8))
+        precondition(InputService.tailShowsStaleSession(splitScalar))
+        var healedAfterSplit = Data("failed to accept secure socket\n".utf8)
+        healedAfterSplit.append(0xC3)
+        healedAfterSplit.append(contentsOf: Data("accepted client connection\n".utf8))
+        precondition(!InputService.tailShowsStaleSession(healedAfterSplit))
+
+        // The launch agent names the log; a missing or odd plist falls back.
+        let logHome = staleDir.appendingPathComponent("home", isDirectory: true)
+        let agents = logHome.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        try! FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        let fallbackLog = logHome.appendingPathComponent("Library/Deskflow/\(InputService.server).log")
+        precondition(InputService.deskflowLogURL(in: logHome).path == fallbackLog.path)
+        func writeAgent(_ values: [String: Any]) {
+            let data = try! PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0)
+            try! data.write(to: agents.appendingPathComponent("\(InputService.server).plist"))
+        }
+        writeAgent(["StandardErrorPath": "/tmp/fox-ferry-error.log"])
+        precondition(InputService.deskflowLogURL(in: logHome).path == "/tmp/fox-ferry-error.log")
+        writeAgent(["StandardErrorPath": "/tmp/fox-ferry-error.log",
+                    "StandardOutPath": "/tmp/fox-ferry-out.log"])
+        precondition(InputService.deskflowLogURL(in: logHome).path == "/tmp/fox-ferry-out.log")
+        writeAgent(["StandardOutPath": "relative.log"])
+        precondition(InputService.deskflowLogURL(in: logHome).path == fallbackLog.path)
         try? FileManager.default.removeItem(at: staleDir)
 
         let healthy = CitadelActivity(reviews: 0, workspaceFreeGiB: 699)
