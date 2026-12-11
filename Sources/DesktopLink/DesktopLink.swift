@@ -173,10 +173,12 @@ final class LinkModel: ObservableObject {
             nextInputCheck = 0
         }
         updateDiagnostic(for: next)
-        if next.connected, let inputPeerAddress {
-            let now = ProcessInfo.processInfo.systemUptime
-            if now >= nextInputRecovery,
-               await Task.detached(priority: .utility) { InputService.sessionLooksStale() }.value {
+        let now = ProcessInfo.processInfo.systemUptime
+        if next.connected, let inputPeerAddress, now >= nextInputRecovery {
+            let stale = await Task.detached(priority: .utility) {
+                InputService.sessionLooksStale()
+            }.value
+            if stale {
                 nextInputRecovery = now + 60
                 let reconnected = await Task.detached(priority: .userInitiated) {
                     InputService.reconnectLinux(on: inputPeerAddress)
