@@ -14,15 +14,32 @@ import tempfile
 import time
 import zipfile
 
-UNIT = os.environ.get("HANDOFF_FOX_INPUT_UNIT", "citadel-waynergy.service")
+DEFAULT_INPUT_UNIT = "citadel-waynergy.service"
 
 
 def command(*args):
     return subprocess.run(args, capture_output=True, text=True, timeout=5, check=False)
 
 
+def input_unit():
+    """Resolve the user's input unit, preferring an explicit valid override."""
+    override = os.environ.get("HANDOFF_FOX_INPUT_UNIT", "").strip()
+    if override and re.fullmatch(r"[A-Za-z0-9:_.@{}.-]+\.service", override):
+        return override
+    listed = command("systemctl", "--user", "list-units", "--type=service", "--state=running",
+                     "--no-legend", "--plain")
+    names = [line.split()[0] for line in listed.stdout.splitlines() if line.split()]
+    if DEFAULT_INPUT_UNIT in names:
+        return DEFAULT_INPUT_UNIT
+    for name in names:
+        if "waynergy" in name.lower():
+            return name
+    return DEFAULT_INPUT_UNIT
+
+
 def read_status():
-    result = command("systemctl", "--user", "show", "-p", "ActiveState", "-p", "MainPID", "--", UNIT)
+    result = command("systemctl", "--user", "show", "-p", "ActiveState", "-p", "MainPID",
+                     "--", input_unit())
     fields = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     active = fields.get("ActiveState") == "active"
     pid = fields.get("MainPID", "")
@@ -38,6 +55,26 @@ def read_status():
 
 def just_connected(previous, current):
     return previous is False and current is True
+
+
+def read_doctor():
+    """Read the input service, its process, its socket, and its limits."""
+    status = read_status()
+    unit = input_unit()
+    limits = command("systemctl", "--user", "show", "-p", "RuntimeMaxUSec", "-p", "Restart",
+                     "--", unit)
+    fields = dict(line.split("=", 1) for line in limits.stdout.splitlines() if "=" in line)
+    process = command("pgrep", "-x", "waynergy")
+    listener = command("ss", "-Hltn", "sport = :24800")
+    return {
+        "unit": unit,
+        "active": status["active"],
+        "connected": status["connected"],
+        "waynergy": process.returncode == 0 and bool(process.stdout.strip()),
+        "socket": listener.returncode == 0 and bool(listener.stdout.strip()),
+        "runtimeMax": fields.get("RuntimeMaxUSec", ""),
+        "restart": fields.get("Restart", ""),
+    }
 
 
 def read_json(*args):
@@ -66,7 +103,7 @@ def read_activity():
 
 
 def control(verb):
-    result = command("systemctl", "--user", verb, "--", UNIT)
+    result = command("systemctl", "--user", verb, "--", input_unit())
     if result.returncode:
         if verb == "restart":
             return "Could not reconnect keyboard and mouse sharing."
@@ -1124,6 +1161,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--status", action="store_true", help="read the local link status as JSON")
+    group.add_argument("--doctor", action="store_true", help="read the input service diagnostics as JSON")
     group.add_argument("--activity", action="store_true", help="read tool and agent health as JSON")
     group.add_argument("--tray", action="store_true", help="start with the card closed")
     group.add_argument("--open", choices=SHORTCUTS, help="open an installed desktop shortcut")
@@ -1149,6 +1187,9 @@ def main():
         return 0
     if args.status:
         print(json.dumps(read_status()))
+        return 0
+    if args.doctor:
+        print(json.dumps(read_doctor()))
         return 0
     if args.open:
         open_shortcut(args.open)

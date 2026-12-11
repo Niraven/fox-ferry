@@ -16,6 +16,36 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 HYPRELAND_RELOAD = "#!/bin/sh\nexit 0\n"
+DROPIN = """[Service]
+Restart=always
+RestartSec=2
+RuntimeMaxSec=12h
+"""
+# The installers ask systemd what is running. This stand-in answers from a
+# file, so the suite never talks to the machine's real user manager.
+FAKE_SYSTEMCTL = """#!/usr/bin/env python3
+import os
+import sys
+
+args = sys.argv[1:]
+log = os.environ.get("SYSTEMCTL_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write(" ".join(args) + "\\n")
+if args[:2] == ["--user", "list-units"]:
+    units = os.environ.get("SYSTEMCTL_UNITS")
+    if units:
+        with open(units, encoding="utf-8") as handle:
+            sys.stdout.write(handle.read())
+    sys.exit(0)
+if args[:2] == ["--user", "show"]:
+    state = os.environ.get("SYSTEMCTL_STATE")
+    if state:
+        with open(state, encoding="utf-8") as handle:
+            sys.stdout.write(handle.read())
+    sys.exit(0)
+sys.exit(0)
+"""
 
 
 class InstallerTestCase(unittest.TestCase):
@@ -27,11 +57,19 @@ class InstallerTestCase(unittest.TestCase):
         self.bin = self.root / "bin"
         for directory in (self.home, self.bin):
             directory.mkdir()
+        self.systemctl_log = self.root / "systemctl.log"
+        self.units = self.root / "units.txt"
+        self.units.write_text("citadel-waynergy.service loaded active running test\n")
+        systemctl = self.bin / "systemctl"
+        systemctl.write_text(FAKE_SYSTEMCTL)
+        systemctl.chmod(0o755)
         self.env = {
             "HOME": str(self.home),
             "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "XDG_DATA_HOME": str(self.home / ".local/share"),
             "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "SYSTEMCTL_LOG": str(self.systemctl_log),
+            "SYSTEMCTL_UNITS": str(self.units),
         }
 
     def run_installer(self, name, **overrides):
@@ -111,6 +149,32 @@ class TrayInstallerTests(InstallerTestCase):
         run = self.install()
         self.assertEqual(json.loads(run.stdout.strip().splitlines()[-1]),
                          {"active": False, "connected": False})
+
+    def test_installs_the_input_watchdog_limits(self):
+        self.install()
+        dropin = (Path(self.env["XDG_CONFIG_HOME"])
+                  / "systemd/user/citadel-waynergy.service.d/fox-ferry-runtime.conf")
+        self.assertTrue(dropin.is_file())
+        self.assertEqual(dropin.read_text(), DROPIN)
+        self.assertIn("--user daemon-reload", self.systemctl_log.read_text().splitlines())
+
+    def test_skips_the_watchdog_without_a_waynergy_unit(self):
+        self.units.write_text("hermes-gateway.service loaded active running test\n")
+        run = self.install()
+        self.assertNotIn("Waynergy", run.stderr)
+        user_units = Path(self.env["XDG_CONFIG_HOME"]) / "systemd/user"
+        self.assertFalse(list(user_units.glob("*.service.d")), "a drop-in was written without a unit")
+        self.assert_executable(self.home / ".local/bin/desktop-link")
+
+    def test_tray_install_survives_a_watchdog_failure(self):
+        # An unsafe override forces the watchdog to exit nonzero. The tray is
+        # already installed by then, so the failure must not undo it.
+        run = self.run_installer("install_omarchy.sh",
+                                 HANDOFF_FOX_INPUT_UNIT="../../etc/passwd")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("watchdog", run.stderr.lower())
+        self.assert_executable(self.home / ".local/bin/desktop-link")
+        self.assertFalse((Path(self.env["XDG_CONFIG_HOME"]) / "etc").exists())
 
 
 class HotkeyInstallerTests(InstallerTestCase):
