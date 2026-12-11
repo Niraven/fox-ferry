@@ -45,5 +45,6 @@ The first audience is people who work on a Mac and keep a Linux desktop or works
 ## Evaluated and not planned
 
 - **AirDrop via Omdrop.** Omdrop is a Linux-side AirDrop implementation, not a macOS app. On Citadel's Intel radio it runs in exclusive mode, which takes Wi-Fi, Tailscale, SSH, and the ferry offline while it is visible. Fox Ferry keeps verified SSH as its transport. The useful interaction patterns (per-transfer consent, a time-boxed receive window, capacity-aware size limits) are future UX work, not a second transport.
+- **A hands-off input guarantee for every Linux and Mac pair.** Recovery reacts to one signature, a rejected TLS reconnect after the last accepted client in the Deskflow log, and restarts one detected user unit. A guarantee that holds across compositors, unit names, suspends, and dock changes needs a heartbeat between the two ends that fails loudly without a log line, plus a recorded run for each pairing in the support matrix. Until both exist, recovery is documented as one tested pair.
 
 [Try the source preview](SETUP.md) · [Share feedback about your setup](https://github.com/Niraven/fox-ferry/issues/new?template=preview-feedback.md)

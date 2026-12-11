@@ -81,6 +81,28 @@ Returns `name` (hostname), `system` (`Linux`), `projects`, `volumes`, `desktopSt
 
 Prepares the viewer for **Open Desktop**. Takes no fields. Returns `title` (the `gliff-server --version` string) and, when `gliff-probe` is installed and reports outputs, `desktopOutput` with the name of the first output that is not Gliff's own virtual display. Fails with a specific message when Hyprland is not running or Gliff is not installed. The Mac uses `desktopOutput` to pick which Linux display to stream.
 
+### `input-reconnect`
+
+Takes no fields and restarts the Linux input client's user systemd unit, which is how a half-open Waynergy TLS session is cleared. Returns `{}`.
+
+```json
+{"version": 1, "action": "input-reconnect"}
+{"version": 1, "ok": true}
+```
+
+The unit is resolved from `HANDOFF_FOX_INPUT_UNIT`, then `citadel-waynergy.service`, then any running user service containing `waynergy`. Names that are not a single `.service` name are rejected. The command is `systemctl --user restart` with a 15-second timeout, run with the session's graphical variables and `XDG_RUNTIME_DIR`. A machine where the restart fails returns **Could not reconnect mouse and keyboard sharing.** A platform other than Linux returns **Mouse and keyboard sharing is only available on Linux.** This action reports no state afterwards; ask `input-health` or poll the unit. Repeating it drops whatever session is live, so it is not safe to replay on a timer. A receiver that predates the action answers `ok: false` with **Unknown Handoff Fox action.**, so the action is additive and `VERSION` stays 1.
+
+### `input-health`
+
+Takes no fields and reports the input unit without restarting it.
+
+```json
+{"version": 1, "action": "input-health"}
+{"version": 1, "ok": true, "unit": "citadel-waynergy.service", "active": true, "mainPID": 1234, "socket": true, "waynergy": true}
+```
+
+`active` is the unit's `ActiveState`; `mainPID` is `null` when systemd reports no live process. `socket` is true when an established connection to `127.0.0.1:24800` belongs to Waynergy or the unit's `MainPID`. `waynergy` reports whether a `waynergy` process exists. The socket field is a socket fact, not a TLS fact: a half-open session reports `true`, so this action does not replace the log-based staleness check. No field contains a path, a command line, or a secret.
+
 ### `open-link`
 
 Field: `url`. Opens an HTTP or HTTPS link with `xdg-open` in the Linux session. Returns `{}`.
@@ -223,6 +245,8 @@ A helper that `wl-paste --watch` invokes once per selection. It is internal to t
 | Scrape URL | 2,048 bytes |
 | Job runtime | 900 seconds |
 | Build action runtime | 90 seconds |
+| Input restart | 15 seconds |
+| `input-health` socket listing | 5 seconds |
 
 ## On-disk layout
 

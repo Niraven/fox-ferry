@@ -36,6 +36,7 @@ A cell becomes verified only when a run is recorded and the setup is named. "It 
 | Show desktop sharing setup instructions | untested | untested | untested | untested |
 | Add a build preset from the Mac | untested | untested | untested | untested |
 | Trust a new host key in the app | untested | untested | untested | untested |
+| Recover a dead input session | verified [11] | untested | unsupported by design | verified [11] |
 
 ### Recording a run on a new distribution
 
@@ -49,6 +50,8 @@ Automatic clipboard has code on both sides but no recorded run on any setup, and
 
 Links, saved-project shortcuts, job cancellation, and the research fetch are implemented and documented in [Setup](SETUP.md) and [Development](DEVELOPMENT.md). None of them has a record of being exercised on a device, so all of their cells stay untested until one does.
 
+Recovery restarts one unit. `input-reconnect` resolves a running Waynergy unit automatically, with `HANDOFF_FOX_INPUT_UNIT` as the override, and the recorded run used `citadel-waynergy.service` on Omarchy. A stock Waynergy unit under another name, another compositor, or a compositor that restarts the unit itself has no recorded run, so those cells stay untested.
+
 ## Evidence
 
 - [1] [DEVELOPMENT.md, Preview verification](DEVELOPMENT.md#preview-verification) — On Apple Silicon and Omarchy, the installed app opened a physical mirror and a separate virtual screen over Tailscale. The private screen accepted keyboard input with Shift and punctuation.
@@ -61,6 +64,7 @@ Links, saved-project shortcuts, job cancellation, and the research fetch are imp
 - [8] [SETUP.md, Tested Linux setups](SETUP.md#tested-linux-setups) — Debian 13 without a desktop: fresh SSH receiver installation and job listing.
 - [9] [SETUP.md, Tested Linux setups](SETUP.md#tested-linux-setups) — Keyboard and clipboard support depend on the desktop session and input pairing. First-time onboarding on a clean Mac and desktop control on a second Hyprland distro remain to be verified.
 - [10] [DEVELOPMENT.md, Preview verification](DEVELOPMENT.md#preview-verification) — Developer ID and notarization are pending for a public Mac installer.
+- [11] [DEVELOPMENT.md, Input session recovery](DEVELOPMENT.md#input-session-recovery) — On Omarchy with its `citadel-waynergy.service` and this Apple Silicon Mac, a real half-open Waynergy session (no crossings from 06:42 to 07:01) was cleared by restarting the Linux client; **Reconnect keyboard sharing** and `desktop-link --reconnect-input` were exercised. The automatic path was then triggered by a `failed to accept secure socket` line appended to the Deskflow log, not by a second real failure; the receiver action uses a fake `systemctl` in tests, and the Mac check covers the log tail in temporary files.
 
 † [4] records that the clipboard and file fixtures passed without naming the Linux setup they ran on, so this row cites the run rather than a distro. † under [6] is the Linux-to-Mac direction: the interrupted acknowledgment was a file queued on Linux and received on the Mac. The Mac-to-Linux retry is covered by `script/test_transfer_receipts.py` in the receiver suite, which is a regression test and not a hardware record.
 

@@ -31,6 +31,24 @@ Use `./script/install_mac_gliff.sh --latest` to check for a new release. Review 
 
 The optional Waynergy Mac keymap is kept in `dependencies/waynergy-macos-keymap.patch`. Run `./script/check_waynergy_patch.sh` to check the pinned upstream revision. To try a newer revision, pass the path to a Waynergy checkout and the candidate Git ref. Apply the patch in a disposable checkout, run the upstream Meson tests, and verify Mac keyboard input before updating a working link. [Waynergy upstream](https://github.com/r-c-f/waynergy)
 
+## Input session recovery
+
+Mouse and keyboard sharing is Deskflow on the Mac and Waynergy on Linux, joined over the SSH `-R` forward to port 24800. The TCP pair can outlive the session inside it: when a TLS handshake fails, the previous connection can stay `ESTABLISHED`, so both ends still look connected and the Fox still reports **Connected** while the pointer does nothing. Only a fresh client connection clears that state, which is why recovery restarts the Linux client instead of retrying the old socket.
+
+The Mac app detects the state from Deskflow's log. `InputService.sessionStaleness` resolves the log from the launch agent's `StandardOutPath` or `StandardErrorPath`, falling back to `~/Library/Deskflow/local.citadel.deskflow.log`. It reads the last 262,144 bytes, rejects a missing or non-regular file as `.unknown` instead of treating it as healthy, and treats `failed to accept secure socket` after the last `accepted client connection` as stale. It handles CRLF and a tail that starts mid-UTF-8 scalar. `LinkModel` retries with a 3-attempt cap and a 10/30/60-second backoff, falls back to kickstarting Deskflow when the receiver restart fails, and suppresses restart churn for 10 seconds after any kickstart.
+
+`input-reconnect` is the receiver half. It resolves the unit from `HANDOFF_FOX_INPUT_UNIT`, then the exact `citadel-waynergy.service`, then any running user service whose name contains `waynergy`, and falls back to the default. It rejects globs, paths, and whitespace before calling `systemctl --user restart -- <unit>`, supplies `XDG_RUNTIME_DIR` when the SSH environment lacks it, and returns `{}`. The receiver also exposes read-only `input-health` with the resolved unit, `ActiveState`, `MainPID`, an established 24800 socket, and whether a Waynergy process exists. `desktop-link --doctor` prints the same shape locally, with the unit's `RuntimeMaxUSec` and `Restart` policy.
+
+`./script/install_input_watchdog.sh` writes a drop-in for the detected unit with `Restart=always`, `RestartSec=2`, and `RuntimeMaxSec=12h`; `install_omarchy.sh` calls it after installing the tray when a running Waynergy unit is present. The recycle bounds a silent session that never writes a failed-handshake line. A custom unit can be selected with `--unit NAME` or `HANDOFF_FOX_INPUT_UNIT`.
+
+### Testing recovery without a failure
+
+- `python3 -B -m unittest script.test_input_reconnect script.test_input_health` runs the receiver action and health probe against fake `systemctl`, `ss`, and `pgrep` binaries. No real unit is touched.
+- `python3 -B -m unittest script.test_input_watchdog script.test_input_unit` checks the drop-in installer, idempotence, backups, unsafe unit rejection, and the tray's unit resolution.
+- `bash script/check_mac.sh` compiles `InputServiceChecks.swift`. It covers the launch-agent log path, a missing/irregular log, CRLF, a split UTF-8 scalar, the accept-vs-failure ordering, the two-sample socket recovery, the backoff/cap, and the kickstart fence.
+- To drive the automatic path end to end, append a `failed to accept secure socket` line to the Deskflow log after the last accepted client and leave its date current. The next refresh should restart Waynergy and report **Reconnected keyboard sharing.** A 900-second-old log is treated as idle rather than stale.
+- `systemctl --user show -p NRestarts -- citadel-waynergy.service` before and after shows whether a restart happened. `desktop-link --doctor` shows the active state and socket without changing anything.
+
 ## Optional local tools
 
 - The Mac’s pairing panel selects a verified device for incoming handoffs. Existing setups can use `initialLinuxPeer` for the Deskflow and Waynergy input controls and to migrate their previous incoming device.

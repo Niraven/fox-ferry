@@ -59,6 +59,19 @@ Open **Mouse layout** in the Mac fox menu. Choose the diagram that matches where
 
 Cross the selected edge of the Mac desktop to move to Linux. Cross the opposite edge of the Linux desktop to return. The Fox status names the layer that needs attention, such as Tailscale, SSH, or mouse and keyboard sharing. Open **Mouse layout** to see what to check next.
 
+### If mouse or keyboard sharing stops
+
+A live Waynergy client can keep a dead TLS session open, so the Fox can still say **Connected** while the pointer does nothing. Reconnect from either side.
+
+- **Mac menu:** **Reconnect keyboard sharing** restarts the Linux input client over the paired SSH connection. It appears while sharing is running.
+- **Linux tray:** the refresh button in the card header restarts the same user unit.
+- **Linux terminal:** `~/.local/bin/desktop-link --reconnect-input` restarts the same unit and prints the status it reads afterwards.
+- **Linux doctor:** `~/.local/bin/desktop-link --doctor` prints the resolved unit, active state, socket, Waynergy process, and the unit's restart limits.
+
+The receiver and tray resolve a running Waynergy unit automatically. Set `HANDOFF_FOX_INPUT_UNIT` only when the unit has an unusual name. `./script/install_omarchy.sh` adds a 12-hour recycle for the detected unit; on a custom setup run `./script/install_input_watchdog.sh --unit NAME` once.
+
+Crossing geometry is recorded when you apply **Mouse layout**, from the Linux monitor arrangement at that moment. Docking a laptop, closing its lid, or changing a display's scale leaves that span stale, and a reconnect does not recompute it: apply **Mouse layout** again. On a two-monitor Linux desktop, cross at the far-right edge of the right-hand monitor at mid-height; the bottom dock can leave only a few pixels at the edge, and the laptop screen's right edge is an internal seam.
+
 ## Quick actions, clipboard, and projects
 
 - **Control + Option + J** opens the Mac quick panel for the last desktop, file, link, screenshot, or saved project. On Omarchy, `./script/install_hypr_hotkey.sh` adds **Ctrl + Alt + J** for the Linux quick panel.
