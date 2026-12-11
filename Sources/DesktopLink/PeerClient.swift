@@ -69,6 +69,13 @@ struct PeerReply: Decodable, Sendable {
     let agents: [LinuxAgentSession]?
     let packageManager: String?
     let command: String?
+    /// Linux edge percentages from `input-geometry` (0...100). Width and height are pixels.
+    let leftStart: Int?
+    let leftEnd: Int?
+    let rightStart: Int?
+    let rightEnd: Int?
+    let width: Int?
+    let height: Int?
 
     var desktopAvailability: DesktopAvailability? { desktopStatus.flatMap(DesktopAvailability.init(rawValue:)) }
 }

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -161,7 +162,7 @@ def zip_folder(folder, max_bytes):
     filename = archive_name(folder)
     limit = drop_size_limit(max_bytes)
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK
     root_fd = os.open(folder, dir_flags)
     staging = Path(tempfile.mkdtemp(prefix="handoff-fox-drop-"))
     archive = staging / filename
@@ -206,7 +207,7 @@ def zip_folder(folder, max_bytes):
                 try:
                     fst = os.fstat(child_fd)
                     if not stat_mod.S_ISREG(fst.st_mode):
-                        continue
+                        raise ValueError(f"{name} changed while preparing the ZIP.")
                     with bundle.open(rel, "w") as out:
                         while True:
                             chunk = os.read(child_fd, 262_144)
@@ -257,6 +258,45 @@ def prepare_drop_paths(paths, max_bytes=MAX_DROP_BYTES):
                 shutil.rmtree(staging, ignore_errors=True)
         raise
     return prepared
+
+
+def queue_timeout(size):
+    """Seconds to queue one payload at the 2 MiB/s transfer floor.
+
+    The ceiling is the 10 GiB budget (5240s), the same cap as a Mac transfer.
+    Hashing happens in that same read, so the limit is 5240 rather than
+    600 plus the budget. A non-positive size stays at the 600s minimum, which
+    is also what a directory drop uses.
+    """
+    rate = 2 * 1024 * 1024
+    if size < 0:
+        size = 0
+    budget = 120 + size // rate
+    cap = 120 + (10 * 1024 * 1024 * 1024) // rate
+    return max(600, min(budget, cap))
+
+
+def queue_timeout_for(path):
+    """Regular files use their size. A directory path stays at the minimum.
+
+    Queue the prepared archive, not the folder: the copy that can run long is the zip.
+    """
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return queue_timeout(0)
+    if not stat.S_ISREG(info.st_mode):
+        return queue_timeout(0)
+    return queue_timeout(info.st_size)
+
+
+def append_tickets(existing, new):
+    """Keep ticket ids already being watched and append new ones."""
+    watched = list(existing)
+    for ticket in new:
+        if ticket not in watched:
+            watched.append(ticket)
+    return watched
 
 
 def peer_call(*args, payload=None, timeout=20):
@@ -476,7 +516,10 @@ def open_panel(start_hidden, show_handoff=False):
             return False
 
         def report_queue(tickets, message, retry_paths=None):
-            transfer.update(tickets=list(tickets), queueing=False, attempts=0)
+            transfer.update(
+                tickets=append_tickets(transfer["tickets"], tickets),
+                queueing=False, attempts=0,
+            )
             return show_drop_feedback(message, retry_paths)
 
         def queued_message(count):
@@ -485,7 +528,8 @@ def open_panel(start_hidden, show_handoff=False):
         def queue_files(paths):
             if transfer["queueing"]:
                 return False
-            transfer.update(tickets=[], queueing=True)
+            # Leave ticket ids that are still awaiting delivery. A retry passes only the failed paths.
+            transfer["queueing"] = True
             show_drop_feedback("Preparing…" if len(paths) == 1 else f"Preparing {len(paths)} items…")
 
             def send():
@@ -501,11 +545,16 @@ def open_panel(start_hidden, show_handoff=False):
                             reason = f"{label}: {error}" if str(error) else f"Could not prepare {label}."
                             continue
                         try:
-                            ticket = peer_call("--queue", "file", str(send_path), timeout=600)["handoffs"][0]["id"]
+                            ticket = peer_call(
+                                "--queue", "file", str(send_path), timeout=queue_timeout_for(send_path),
+                            )["handoffs"][0]["id"]
                             tickets.append(ticket)
                             sent += 1
-                        except (json.JSONDecodeError, KeyError, IndexError, subprocess.TimeoutExpired):
+                        except (json.JSONDecodeError, KeyError, IndexError):
                             unretryable += 1
+                            reason = f"{label}: Could not confirm that the file was queued."
+                        except subprocess.TimeoutExpired:
+                            retryable.append(raw_path)
                             reason = f"{label}: Could not confirm that the file was queued."
                         except (ValueError, OSError, subprocess.SubprocessError) as error:
                             retryable.append(raw_path)
@@ -682,7 +731,10 @@ def open_panel(start_hidden, show_handoff=False):
                         chosen = dialog.get_file()
                         path = chosen.get_path() if chosen else None
                         if path:
-                            run_action(lambda: peer_call("--queue", "file", path, timeout=600), "File queued for your Mac.")
+                            run_action(
+                                lambda: peer_call("--queue", "file", path, timeout=queue_timeout_for(path)),
+                                "File queued for your Mac.",
+                            )
                     dialog.destroy()
                     palette.file_picker = None
 

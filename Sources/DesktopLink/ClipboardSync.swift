@@ -37,6 +37,8 @@ final class ClipboardSync: ObservableObject {
     private var loop: Task<Void, Never>?
     private var reader: Task<Void, Never>?
     private var imageTask: Task<Void, Never>?
+    private var imageAttempt: UUID?
+    private var imageAttemptCount = 0
     private var process: Process?
     private var writer: ClipboardWriter?
     private var channel: UUID?
@@ -138,16 +140,24 @@ final class ClipboardSync: ObservableObject {
         if let text = board.string(forType: .string) {
             observed = count
             guard ClipboardTransfer.valid(text), board.changeCount == count else { return false }
-            imageTask?.cancel()
-            imageTask = nil
+            cancelImageSend()
             send(ClipboardFrame(kind: "clipboard", text: text))
             return true
         }
         let pngData = board.data(forType: .png)
         let tiffData = pngData == nil ? board.data(forType: .tiff) : nil
-        observed = count
-        guard pngData != nil || tiffData != nil, board.changeCount == count else { return false }
+        guard pngData != nil || tiffData != nil else {
+            observed = count
+            return false
+        }
+        guard board.changeCount == count else { return false }
+        // The encode can outlast a tick. Marking the change now would drop a
+        // failed image; cancelling the in-flight task would drop it too.
+        if imageAttempt != nil, imageAttemptCount == count { return true }
         let identity = channel
+        let attempt = UUID()
+        imageAttempt = attempt
+        imageAttemptCount = count
         imageTask?.cancel()
         imageTask = Task.detached(priority: .utility) { [weak self] in
             let png: Data?
@@ -158,18 +168,37 @@ final class ClipboardSync: ObservableObject {
             } else {
                 png = nil
             }
-            guard !Task.isCancelled, let png, !png.isEmpty,
-                  png.count <= ClipboardLimits.maxImageBytes else { return }
-            let digest = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
-            let encoded = png.base64EncodedString()
             await MainActor.run { [weak self] in
-                guard let self, self.channel == identity, self.ready,
-                      self.board.changeCount == count else { return }
-                self.send(ClipboardFrame(kind: "clipboard-image", mime: "image/png",
-                                         sha256: digest, data: encoded))
+                self?.finishImageSend(attempt, count: count, identity: identity, png: png)
             }
         }
         return true
+    }
+
+    private func finishImageSend(_ attempt: UUID, count: Int, identity: UUID?, png: Data?) {
+        guard imageAttempt == attempt else { return }
+        // Keep the attempt when the channel is gone so reconnect can retry this
+        // change. A newer copy replaces the attempt itself.
+        guard channel == identity, board.changeCount == count else { return }
+        imageAttempt = nil
+        imageTask = nil
+        guard !Task.isCancelled else { return }
+        guard let png, !png.isEmpty else { return }
+        if png.count > ClipboardLimits.maxImageBytes {
+            observed = count
+            return
+        }
+        guard ready else { return }
+        let digest = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
+        guard send(ClipboardFrame(kind: "clipboard-image", mime: "image/png",
+                                  sha256: digest, data: png.base64EncodedString())) else { return }
+        observed = count
+    }
+
+    private func cancelImageSend() {
+        imageAttempt = nil
+        imageTask?.cancel()
+        imageTask = nil
     }
 
     private func start() {
@@ -189,10 +218,21 @@ final class ClipboardSync: ObservableObject {
         ssh.standardInput = input
         ssh.standardOutput = output
         ssh.standardError = FileHandle.nullDevice
-        observed = board.changeCount
+        let count = board.changeCount
+        let retryImage = imageAttempt != nil && imageAttemptCount == count
+        if !retryImage {
+            observed = count
+            imageAttempt = nil
+        }
         do { try ssh.run() } catch {
             retryAfter = Date().addingTimeInterval(4)
             return
+        }
+        if retryImage {
+            // The image frame never went out. Leave the change count dirty so
+            // this channel sends it once the receiver is ready.
+            imageAttempt = nil
+            imageTask = nil
         }
 
         let identity = UUID()
@@ -216,11 +256,13 @@ final class ClipboardSync: ObservableObject {
         }
     }
 
-    private func send(_ frame: ClipboardFrame) {
-        guard let writer, var bytes = try? JSONEncoder().encode(frame) else { return }
+    @discardableResult
+    private func send(_ frame: ClipboardFrame) -> Bool {
+        guard let writer, var bytes = try? JSONEncoder().encode(frame) else { return false }
         bytes.append(10)
         let payload = bytes
         writes.async { writer.write(payload) }
+        return true
     }
 
     private func receive(_ bytes: Data, on identity: UUID) {

@@ -28,6 +28,19 @@ struct EdgeDropShelfChecks {
         precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: 6, y: screen.maxY + 40), in: screen, edge: .left))
         precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: 1434, y: screen.minY - 40), in: screen, edge: .right))
 
+        // Up to 2pt outside the outer edge still counts. Farther out misses,
+        // and the slop does not bleed onto the opposite edge or past the vertical span.
+        precondition(EdgeDropGeometry.isNearEdge(CGPoint(x: screen.minX - 2, y: 420), in: screen, edge: .left))
+        precondition(EdgeDropGeometry.isNearEdge(CGPoint(x: screen.maxX + 2, y: 420), in: screen, edge: .right))
+        precondition(EdgeDropGeometry.isNearEdge(CGPoint(x: screen.maxX + 1, y: 420), in: screen, edge: .right, threshold: 0))
+        precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: screen.minX - 3, y: 420), in: screen, edge: .left))
+        precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: screen.maxX + 3, y: 420), in: screen, edge: .right, threshold: 400))
+        precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: screen.maxX + 2, y: 420), in: screen, edge: .left))
+        precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: screen.minX - 2, y: 420), in: screen, edge: .right))
+        precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: screen.minX - 2, y: screen.maxY + 1), in: screen, edge: .left))
+        precondition(!EdgeDropGeometry.shouldArm(center, edge: .left, screen: screen))
+        precondition(!EdgeDropGeometry.shouldArm(center, edge: .right, screen: screen))
+
         // The threshold is honoured and a negative threshold never matches.
         precondition(EdgeDropGeometry.isNearEdge(CGPoint(x: 24, y: 420), in: screen, edge: .left, threshold: 28))
         precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: 60, y: 420), in: screen, edge: .left, threshold: 28))
@@ -50,13 +63,19 @@ struct EdgeDropShelfChecks {
         let size = CGSize(width: 240, height: 64)
 
         let leftPanel = EdgeDropGeometry.panelFrame(for: center, in: visible, edge: .left, size: size)
-        precondition(leftPanel.minX == visible.minX)
-        precondition(leftPanel.width == size.width && leftPanel.height == size.height)
+        precondition(leftPanel.minX == visible.minX - EdgeDropGeometry.bezelOverhang)
+        precondition(leftPanel.maxX == visible.minX + size.width)
+        precondition(leftPanel.width == size.width + EdgeDropGeometry.bezelOverhang && leftPanel.height == size.height)
         precondition(near(leftPanel.midY, center.y))
+        precondition(leftPanel.contains(CGPoint(x: visible.minX, y: leftPanel.midY)))
+        precondition(leftPanel.contains(CGPoint(x: visible.minX - 1, y: leftPanel.midY)))
 
         let rightPanel = EdgeDropGeometry.panelFrame(for: center, in: visible, edge: .right, size: size)
-        precondition(rightPanel.maxX == visible.maxX)
-        precondition(rightPanel.width == size.width && rightPanel.height == size.height)
+        precondition(rightPanel.maxX == visible.maxX + EdgeDropGeometry.bezelOverhang)
+        precondition(rightPanel.minX == visible.maxX - size.width)
+        precondition(rightPanel.width == size.width + EdgeDropGeometry.bezelOverhang && rightPanel.height == size.height)
+        precondition(rightPanel.contains(CGPoint(x: visible.maxX, y: rightPanel.midY)))
+        precondition(rightPanel.contains(CGPoint(x: visible.maxX + 1, y: rightPanel.midY)))
 
         // Y stays inside the usable frame, with padding, at both extremes.
         let top = EdgeDropGeometry.panelFrame(for: CGPoint(x: 700, y: visible.maxY),
@@ -81,7 +100,9 @@ struct EdgeDropShelfChecks {
         let negative = CGRect(x: -1280, y: -200, width: 1280, height: 1000)
         let negativePanel = EdgeDropGeometry.panelFrame(for: CGPoint(x: -700, y: 300),
                                                         in: negative, edge: .right, size: size)
-        precondition(negativePanel.maxX == negative.maxX)
+        precondition(negativePanel.maxX == negative.maxX + EdgeDropGeometry.bezelOverhang)
+        precondition(EdgeDropGeometry.isNearEdge(CGPoint(x: negative.minX - 2, y: 300), in: negative, edge: .left))
+        precondition(!EdgeDropGeometry.isNearEdge(CGPoint(x: negative.minX - 4, y: 300), in: negative, edge: .left))
         precondition(negativePanel.minY >= negative.minY + EdgeDropGeometry.padding)
         precondition(negativePanel.maxY <= negative.maxY - EdgeDropGeometry.padding)
 
@@ -99,11 +120,18 @@ struct EdgeDropShelfChecks {
             let armed = EdgeDropGeometry.expandedFrame(from: peek, edge: edge)
             precondition(!peek.contains(point)) // Reveals before the cursor enters the dock.
             precondition(armed.contains(point) && armed.contains(peek))
+            precondition(EdgeDropGeometry.shouldArm(point, edge: edge, screen: screen))
             precondition(armed.midY == peek.midY)
+            let edgePixel = edge == .left ? screen.minX : screen.maxX
+            let outsidePixel = edge == .left ? screen.minX - 1 : screen.maxX + 1
+            precondition(armed.contains(CGPoint(x: edgePixel, y: armed.midY)))
+            precondition(armed.contains(CGPoint(x: outsidePixel, y: armed.midY)))
             if edge == .left {
-                precondition(peek.minX == screen.minX && armed.minX == peek.minX)
+                precondition(peek.minX == screen.minX - EdgeDropGeometry.bezelOverhang && armed.minX == peek.minX)
+                precondition(peek.maxX == screen.minX + EdgeDropGeometry.peekSize.width)
             } else {
-                precondition(peek.maxX == screen.maxX && armed.maxX == peek.maxX)
+                precondition(peek.maxX == screen.maxX + EdgeDropGeometry.bezelOverhang && armed.maxX == peek.maxX)
+                precondition(peek.minX == screen.maxX - EdgeDropGeometry.peekSize.width)
             }
         }
 
@@ -111,7 +139,7 @@ struct EdgeDropShelfChecks {
         precondition(FileHandoff.limit == 10_737_418_240)
         precondition(FileHandoff.transferTimeout(for: 0) == 120)
         precondition(FileHandoff.transferTimeout(for: 5 * 1024 * 1024 * 1024) == 2680)
-        precondition(FileHandoff.transferTimeout(for: FileHandoff.limit) == 3600)
+        precondition(FileHandoff.transferTimeout(for: FileHandoff.limit) == 5240)
         #endif
 
         print("Edge drop approach, seams, sticky expansion, and vertical clamping passed.")

@@ -181,6 +181,87 @@ class DropPreparationTests(unittest.TestCase):
             desktop_link.peer_call("--queue", "desktop")
             self.assertEqual(run.call_args.kwargs["timeout"], 20)
 
+    def test_queue_timeout_caps_at_the_ten_gib_budget(self):
+        # The ceiling is the 10 GiB transfer budget (5240s), not 600 + 5240.
+        # Hashing happens in the same read as the copy, so there is no second pass.
+        # A directory drop and a tiny file stay at the 600s minimum.
+        self.assertEqual(desktop_link.queue_timeout(0), 600)
+        self.assertEqual(desktop_link.queue_timeout(5 * 1024 * 1024 * 1024), 2680)
+        self.assertEqual(desktop_link.queue_timeout(10 * 1024 * 1024 * 1024), 5240)
+        self.assertEqual(desktop_link.queue_timeout(10 * 1024 * 1024 * 1024 + 4096), 5240)
+        folder = self.root / "bundle"
+        folder.mkdir()
+        sample = self.root / "payload.bin"
+        sample.write_bytes(b"abc")
+        self.assertEqual(desktop_link.queue_timeout_for(folder), 600)
+        self.assertEqual(desktop_link.queue_timeout_for(sample), 600)
+        info = sample.stat()
+        fields = list(tuple(info))
+        fields[6] = 5 * 1024 * 1024 * 1024
+        with mock.patch("os.lstat", return_value=os.stat_result(tuple(fields))):
+            self.assertEqual(desktop_link.queue_timeout_for(sample), 2680)
+
+    def test_new_tickets_append_to_in_flight_ids(self):
+        self.assertEqual(
+            desktop_link.append_tickets(["inflight"], ["inflight", "fresh"]),
+            ["inflight", "fresh"],
+        )
+        self.assertEqual(desktop_link.append_tickets(["inflight"], []), ["inflight"])
+
+    def test_fifo_in_a_dropped_folder_does_not_block(self):
+        folder = self.folder("mixed", {"notes.txt": "hello"})
+        os.mkfifo(folder / "pipe")
+        code = (
+            "import importlib.util, shutil, sys, zipfile\n"
+            "module_path, folder = sys.argv[1:]\n"
+            "spec = importlib.util.spec_from_file_location('desktop_link', module_path)\n"
+            "module = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(module)\n"
+            "prepared = module.prepare_drop_paths([folder])\n"
+            "try:\n"
+            "    with zipfile.ZipFile(prepared[0][0]) as bundle:\n"
+            "        print('\\n'.join(bundle.namelist()))\n"
+            "finally:\n"
+            "    shutil.rmtree(prepared[0][1], ignore_errors=True)\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", code, str(MODULE), str(folder)],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["notes.txt"])
+
+    def test_fifo_swapped_in_for_a_regular_file_fails_without_blocking(self):
+        folder = self.folder("raced", {"notes.txt": "hello"})
+        os.mkfifo(folder / "pipe")
+        code = r"""
+import importlib.util, os, stat, sys
+module_path, folder = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("desktop_link", module_path)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+real_stat = module.os.stat
+def lying_stat(path, *args, **kwargs):
+    info = real_stat(path, *args, **kwargs)
+    if stat.S_ISFIFO(info.st_mode):
+        mode = (info.st_mode & ~0o170000) | stat.S_IFREG
+        return os.stat_result((mode,) + tuple(info)[1:])
+    return info
+module.os.stat = lying_stat
+try:
+    module.prepare_drop_paths([folder])
+except ValueError as error:
+    if "changed" not in str(error):
+        raise
+    sys.exit(0)
+sys.exit(2)
+"""
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", code, str(MODULE), str(folder)],
+            capture_output=True, text=True, timeout=5,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

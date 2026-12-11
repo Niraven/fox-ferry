@@ -29,7 +29,12 @@ enum FileHandoff {
     static let limit: Int = 10 * 1024 * 1024 * 1024
 
     static func transferTimeout(for size: Int) -> TimeInterval {
-        max(120, min(3600, 120 + Double(size) / Double(2 * 1024 * 1024)))
+        // 2 MiB/s floor. Cap at the 10 GiB budget so a full-size body is not
+        // killed and then retried against the same short deadline.
+        let rate = 2 * 1024 * 1024
+        let budget = 120 + size / rate
+        let cap = 120 + limit / rate
+        return TimeInterval(max(120, min(budget, cap)))
     }
 
     final class ReceivePermit: @unchecked Sendable {
@@ -191,7 +196,16 @@ enum FileHandoff {
         if published != 0, (try? checksum(target, size: size)) != expected {
             throw failure("Could not publish the file safely in the selected folder.")
         }
+        // The ack deletes the sender's copy, so the renamed directory entry has to be durable first.
+        try synchronizeDirectory(folder)
         return target
+    }
+
+    private static func synchronizeDirectory(_ folder: URL) throws {
+        let descriptor = Darwin.open(folder.path, O_RDONLY | O_DIRECTORY)
+        guard descriptor >= 0 else { throw failure("Could not persist the received file.") }
+        defer { _ = Darwin.close(descriptor) }
+        guard fsync(descriptor) == 0 else { throw failure("Could not persist the received file.") }
     }
 
     private static func exists(_ file: URL) -> Bool {

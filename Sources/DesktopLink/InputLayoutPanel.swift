@@ -17,7 +17,7 @@ struct InputLayoutPanel: View {
                     choice(.left, current: layout.edge)
                     choice(.right, current: layout.edge)
                 }
-                Text("Cross the \(layout.edge.rawValue) edge of your Mac desktop to reach \(peerName). Cross back at the opposite edge.")
+                Text("Cross the \(layout.edge.rawValue) edge of your Mac to reach \(peerName); the pointer meets the monitor on that edge and stays level with it.")
                     .font(.system(size: 11))
                     .fixedSize(horizontal: false, vertical: true)
             } else if feedback == nil {

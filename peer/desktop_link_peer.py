@@ -361,6 +361,23 @@ def queue_for_mac(kind, value=None):
     return item
 
 
+def fsync_file(path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def fsync_directory(directory):
+    # Persist the renamed directory entry as well as the file content.
+    descriptor = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def publish_handoff(item, partial):
     manifest = OUTBOX / f"{item['id']}.json"
     temporary = OUTBOX / f"{item['id']}.json.part"
@@ -372,9 +389,14 @@ def publish_handoff(item, partial):
             if len(list(OUTBOX.glob("*.json"))) >= 12:
                 raise RequestError("There are 12 transfers waiting for your Mac.")
             if partial.exists():
-                os.replace(partial, OUTBOX / f"{item['id']}.bin")
+                payload = OUTBOX / f"{item['id']}.bin"
+                os.replace(partial, payload)
+                # The payload has to be durable before the manifest names it.
+                fsync_file(payload)
             temporary.write_text(json.dumps(item))
             os.replace(temporary, manifest)
+            # Persist the renamed manifest directory entry before the queue is visible.
+            fsync_directory(OUTBOX)
     except (OSError, RequestError):
         partial.unlink(missing_ok=True)
         manifest.unlink(missing_ok=True)
@@ -431,6 +453,8 @@ def upload_file(durable=False):
             os.fsync(temp.fileno())
             return commit_upload(folder, Path(temp.name), token, name, volume, size, digest)
         os.link(temp.name, destination)
+    # Durable directory entry before the success reply. The sender can then drop its copy.
+    fsync_directory(folder)
     return {"path": str(destination), "sha256": digest}
 
 
@@ -563,6 +587,9 @@ def commit_upload(folder, staged, token, name, volume, size, digest):
             save_transfer_receipt(receipt, state)
             if not publish_upload(staged, destination, size, digest):
                 raise RequestError("A different file occupies the transfer destination.")
+        # Durable directory entry before the receipt says delivered. The ack
+        # can then delete the only other copy.
+        fsync_directory(destination.parent)
         state["delivered"] = True
         save_transfer_receipt(receipt, state)
         return {"path": str(destination), "sha256": digest}
@@ -1193,6 +1220,9 @@ def headless_clipboard_stream():
         chunk = os.read(incoming, 65_536)
         if not chunk:
             return
+        # Any incoming bytes extend the idle deadline. A large image is one
+        # line, so waiting for the newline would let the 28s timer expire mid-frame.
+        expires = time.monotonic() + 28
         incoming_buf.extend(chunk)
         while b"\n" in incoming_buf:
             at = incoming_buf.index(b"\n")
@@ -1271,6 +1301,9 @@ def clipboard_stream():
                         restart_failures = min(restart_failures + 1, 5)
                         respawn_at = time.monotonic() + min(0.25 * (2 ** (restart_failures - 1)), 4.0)
                         continue
+                    if fd == incoming:
+                        # Refresh before the newline. A 16 MiB image is one line and can exceed 28s.
+                        expires = time.monotonic() + 28
                     buf = incoming_buf if fd == incoming else watch_buf
                     buf.extend(chunk)
                     while b"\n" in buf:
@@ -1998,6 +2031,88 @@ def desktop_status():
     return "needsHyprland"
 
 
+def _layout_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    return value
+
+
+def logical_monitor_frame(monitor):
+    """Logical pixels. hyprctl width and height are physical; x and y are already logical."""
+    if not isinstance(monitor, dict):
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    try:
+        width = _layout_number(monitor["width"])
+        height = _layout_number(monitor["height"])
+        x = _layout_number(monitor["x"])
+        y = _layout_number(monitor["y"])
+    except KeyError as error:
+        raise RequestError("Hyprland monitor layout is unavailable.") from error
+    scale = monitor.get("scale", 1)
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)):
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    if scale <= 0:
+        scale = 1
+    return (
+        int(round(x)),
+        int(round(y)),
+        int(round(width / scale)),
+        int(round(height / scale)),
+    )
+
+
+def vertical_span(ranges, origin, length):
+    """Integers 0...100 of the box height covered by the union of vertical ranges."""
+    if not ranges or length <= 0:
+        return 0, 100
+    top = min(start for start, _end in ranges)
+    bottom = max(end for _start, end in ranges)
+    start = max(0, min(100, (top - origin) * 100 // length))
+    end = max(0, min(100, (bottom - origin) * 100 // length))
+    if end <= start:
+        return 0, 100
+    return start, end
+
+
+def geometry_from_monitors(monitors):
+    if not isinstance(monitors, list) or not monitors:
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    frames = [logical_monitor_frame(monitor) for monitor in monitors]
+    min_x = min(frame[0] for frame in frames)
+    min_y = min(frame[1] for frame in frames)
+    max_x = max(frame[0] + frame[2] for frame in frames)
+    max_y = max(frame[1] + frame[3] for frame in frames)
+    box_height = max_y - min_y
+    left = [(frame[1], frame[1] + frame[3]) for frame in frames if frame[0] == min_x]
+    right = [(frame[1], frame[1] + frame[3]) for frame in frames if frame[0] + frame[2] == max_x]
+    left_start, left_end = vertical_span(left, min_y, box_height)
+    right_start, right_end = vertical_span(right, min_y, box_height)
+    return {
+        "width": max_x - min_x,
+        "height": box_height,
+        "leftStart": left_start,
+        "leftEnd": left_end,
+        "rightStart": right_start,
+        "rightEnd": right_end,
+    }
+
+
+def input_geometry():
+    env = graphical_environment()
+    hyprctl = shutil.which("hyprctl", path=env.get("PATH"))
+    if not hyprctl:
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    try:
+        completed = subprocess.run(
+            [hyprctl, "monitors", "-j"],
+            capture_output=True, text=True, timeout=4, check=False, env=env,
+        )
+        monitors = json.loads(completed.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeError) as error:
+        raise RequestError("Hyprland monitor layout is unavailable.") from error
+    return geometry_from_monitors(monitors)
+
+
 AGENT_COMMANDS = {
     "claude": "Claude", "codex": "Codex", "cursor-agent": "Cursor",
     "aider": "Aider", "goose": "Goose", "opencode": "OpenCode", "copilot": "Copilot",
@@ -2067,6 +2182,8 @@ def request(payload):
                 outputs = re.findall(r"^\s*wl_output ([A-Za-z0-9_.-]+) ", displays.stdout, re.MULTILINE)
                 reply["desktopOutput"] = next((name for name in outputs if not name.startswith("gliff-")), None)
         return reply
+    if action == "input-geometry":
+        return input_geometry()
     if action == "open-link":
         open_desktop(browser_url(payload.get("url")))
         return {}

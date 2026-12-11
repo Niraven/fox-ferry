@@ -22,6 +22,9 @@ final class LinkModel: ObservableObject {
     private var readingLayout = false
     private var savingLayout = false
     private var nextInputCheck: TimeInterval = 0
+    private var displayRealignTask: Task<Void, Never>?
+    private var ignoringDisplayChanges = false
+    private var displayChangePending = false
 
     func refresh() async {
         guard !updating else { return }
@@ -53,13 +56,14 @@ final class LinkModel: ObservableObject {
     }
 
     func setLayout(_ edge: InputEdge) async {
-        guard !updating, !readingLayout else { return }
+        guard !updating, !readingLayout, !savingLayout else { return }
+        let address = inputPeerAddress
         updating = true
         savingLayout = true
         layoutFeedback = "Applying mouse layout…"
         do {
             layout = try await Task.detached(priority: .userInitiated) {
-                try InputService.setLayout(edge)
+                try InputService.setLayout(edge, on: address)
             }.value
             layoutFeedback = nil
             recovery = InputRecovery()
@@ -70,6 +74,60 @@ final class LinkModel: ObservableObject {
         savingLayout = false
         updating = false
         await refresh()
+    }
+
+    /// Display bursts settle for 0.4s, then the links file is realigned. Kickstart once so a newly
+    /// connected display is measured, and ignore the echo so Deskflow is not restarted in a loop.
+    func displayParametersChanged() {
+        guard inputPeerAddress != nil else { return }
+        if ignoringDisplayChanges {
+            displayChangePending = true
+            return
+        }
+        displayRealignTask?.cancel()
+        displayRealignTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled, let self else { return }
+            await self.realignAfterDisplayChange(kickstart: true)
+        }
+    }
+
+    private func realignAfterDisplayChange(kickstart: Bool) async {
+        guard let address = inputPeerAddress else { return }
+        while savingLayout || readingLayout || updating {
+            try? await Task.sleep(for: .milliseconds(400))
+            if Task.isCancelled {
+                ignoringDisplayChanges = false
+                return
+            }
+        }
+        ignoringDisplayChanges = true
+        displayChangePending = false
+        savingLayout = true
+        let result = await Task.detached(priority: .utility) {
+            InputService.realign(on: address)
+        }.value
+        if let layout = result.layout {
+            self.layout = layout
+            self.layoutFeedback = nil
+        }
+        if kickstart, !result.restartedServer {
+            _ = await Task.detached(priority: .utility) { InputService.kickstartServer() }.value
+        }
+        savingLayout = false
+        try? await Task.sleep(for: .seconds(1))
+        if Task.isCancelled {
+            ignoringDisplayChanges = false
+            displayChangePending = false
+            return
+        }
+        let pending = displayChangePending
+        displayChangePending = false
+        if pending, kickstart {
+            await realignAfterDisplayChange(kickstart: false)
+        } else {
+            ignoringDisplayChanges = false
+        }
     }
 
     private func update(pause: Bool? = nil) async {
@@ -172,6 +230,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
     private var hotkeyHandler: EventHandlerRef?
     private var wakeObserver: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
     private lazy var menuItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private var refreshLoop: Task<Void, Never>?
     private var observations = Set<AnyCancellable>()
@@ -320,6 +379,13 @@ final class LinkController: NSObject, NSApplicationDelegate {
                 await self.desktop.recoverAfterWake()
             }
         }
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.model.displayParametersChanged()
+            }
+        }
         if CommandLine.arguments.contains("--workbench") { showWorkbench() }
         if CommandLine.arguments.contains("--quick-actions") { showQuickActions() }
     }
@@ -407,6 +473,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         if let hotkeyHandler { RemoveEventHandler(hotkeyHandler) }
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
     }
 
     private func showWorkbench() {
