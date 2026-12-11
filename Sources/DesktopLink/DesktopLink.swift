@@ -18,6 +18,9 @@ final class LinkModel: ObservableObject {
     @Published private(set) var layout: InputLayout?
     @Published private(set) var layoutFeedback: String?
     private var recovery = InputRecovery()
+    private var reconnectBackoff = InputReconnectBackoff()
+    private var kickstartFence = KickstartFence()
+    private var loggedRecoveryUnavailable: String?
     private var checkingInput = false
     private var readingLayout = false
     private var savingLayout = false
@@ -40,19 +43,73 @@ final class LinkModel: ObservableObject {
     func reconnectInput() async {
         guard let inputPeerAddress, !updating else { return }
         updating = true
-        message = nil
-        let reconnected = await Task.detached(priority: .userInitiated) {
-            InputService.reconnectLinux(on: inputPeerAddress)
-        }.value
-        message = reconnected ? nil : "Could not reconnect keyboard sharing."
-        recovery = InputRecovery()
+        _ = await recoverInput(on: inputPeerAddress, manual: true)
         updating = false
         await refresh()
+    }
+
+    /// One path for the menu action and the automatic stale check, so both share
+    /// the cooldown, the escalating backoff, and the Mac-side restart fallback.
+    @discardableResult
+    private func recoverInput(on address: String, manual: Bool) async -> Bool {
+        beginReconnecting()
+        let reconnected = await Task.detached(priority: .userInitiated) {
+            InputService.reconnectLinux(on: address)
+        }.value
+        let now = ProcessInfo.processInfo.systemUptime
+        if reconnected {
+            reconnectBackoff.reset()
+            nextInputRecovery = now + 60
+            message = manual ? nil : "Reconnected keyboard sharing."
+        } else {
+            if reconnectBackoff.canAttempt {
+                nextInputRecovery = now + reconnectBackoff.failed()
+            } else {
+                nextInputRecovery = .infinity
+            }
+            message = "Could not reconnect keyboard sharing."
+            // A half-open TCP pair survives the Linux restart; only a fresh
+            // Deskflow accept clears it.
+            await kickstartFallback()
+        }
+        return reconnected
+    }
+
+    /// Show the repair in the menu and pause clipboard sync while it runs.
+    private func beginReconnecting() {
+        guard var current = status, !current.reconnecting else { return }
+        current.reconnecting = true
+        status = current
+        diagnostic = nil
+    }
+
+    @discardableResult
+    private func kickstartFallback() async -> Bool {
+        guard kickstartFence.allow() else { return false }
+        return await Task.detached(priority: .utility) { InputService.kickstartServer() }.value
+    }
+
+    private func publish(_ next: InputStatus) {
+        if next.justConnected(after: status) { hop += 1 }
+        if status != next {
+            status = next
+            diagnostic = nil
+            nextInputCheck = 0
+        }
+    }
+
+    /// Say once why automatic recovery cannot judge the session.
+    private func noteRecoveryUnavailable(_ reason: String) {
+        guard loggedRecoveryUnavailable != reason else { return }
+        loggedRecoveryUnavailable = reason
+        Logger(subsystem: "io.github.niraven.handofffox", category: "Input")
+            .info("Automatic input recovery is unavailable: \(reason)")
     }
 
     func didWake() {
         recovery.requestRestart()
         nextInputCheck = 0
+        nextInputRecovery = 0
     }
 
     func loadLayout() async {
@@ -81,6 +138,7 @@ final class LinkModel: ObservableObject {
             }.value
             layoutFeedback = nil
             recovery = InputRecovery()
+            kickstartFence.record()
         } catch {
             layoutFeedback = (error as? InputLayout.LayoutError)?.localizedDescription
                 ?? "Couldn’t read or save the mouse layout."
@@ -125,8 +183,11 @@ final class LinkModel: ObservableObject {
             self.layout = layout
             self.layoutFeedback = nil
         }
-        if kickstart, !result.restartedServer {
-            _ = await Task.detached(priority: .utility) { InputService.kickstartServer() }.value
+        if result.restartedServer {
+            // commit reloaded Deskflow; hold the fence so recovery cannot stack another one.
+            kickstartFence.record()
+        } else if kickstart {
+            _ = await kickstartFallback()
         }
         savingLayout = false
         try? await Task.sleep(for: .seconds(1))
@@ -154,40 +215,54 @@ final class LinkModel: ObservableObject {
         }
         let link = await Task.detached(priority: .utility) { InputService.link() }.value
         var next = link.status
+        let previous = status
         if inputPeerAddress != nil, recovery.shouldRestart(for: link) {
-            let result = await Task.detached(priority: .utility) {
-                let restarted = InputService.restartAfterReconnect(link)
-                if restarted {
-                    Logger(subsystem: "io.github.niraven.handofffox", category: "Input")
-                        .info("Restarted the mouse server after wake or reconnect")
-                }
-                return (restarted: restarted, status: InputService.link().status)
-            }.value
-            if !result.restarted { recovery.restartFailed() }
-            next = result.status
-        }
-        if next.justConnected(after: status) { hop += 1 }
-        if status != next {
-            status = next
-            diagnostic = nil
-            nextInputCheck = 0
-        }
-        updateDiagnostic(for: next)
-        let now = ProcessInfo.processInfo.systemUptime
-        if next.connected, let inputPeerAddress, now >= nextInputRecovery {
-            let stale = await Task.detached(priority: .utility) {
-                InputService.sessionLooksStale()
-            }.value
-            if stale {
-                nextInputRecovery = now + 60
-                let reconnected = await Task.detached(priority: .userInitiated) {
-                    InputService.reconnectLinux(on: inputPeerAddress)
+            let now = ProcessInfo.processInfo.systemUptime
+            if savingLayout || readingLayout || kickstartFence.isQuiet(now: now) {
+                recovery.deferRestart()
+            } else {
+                let result = await Task.detached(priority: .utility) {
+                    let restarted = InputService.restartAfterReconnect(link)
+                    if restarted {
+                        Logger(subsystem: "io.github.niraven.handofffox", category: "Input")
+                            .info("Restarted the mouse server after wake or reconnect")
+                    }
+                    return (restarted: restarted, status: InputService.link().status)
                 }.value
-                message = reconnected ? "Reconnected keyboard sharing." : "Could not reconnect keyboard sharing."
-                recovery = InputRecovery()
-                next = await Task.detached(priority: .utility) { InputService.link().status }.value
+                if result.restarted {
+                    kickstartFence.record()
+                } else {
+                    recovery.restartFailed()
+                }
+                next = result.status
             }
         }
+        // A fresh accepted client clears the automatic retry budget.
+        if next.justConnected(after: previous) {
+            reconnectBackoff.reset()
+            if nextInputRecovery == .infinity { nextInputRecovery = 0 }
+        }
+        publish(next)
+        let now = ProcessInfo.processInfo.systemUptime
+        if next.connected, let inputPeerAddress, now >= nextInputRecovery,
+           !savingLayout, !readingLayout, !kickstartFence.isQuiet(now: now),
+           reconnectBackoff.canAttempt {
+            let staleness = await Task.detached(priority: .utility) {
+                InputService.sessionStaleness()
+            }.value
+            switch staleness {
+            case .stale:
+                loggedRecoveryUnavailable = nil
+                _ = await recoverInput(on: inputPeerAddress, manual: false)
+                next = await Task.detached(priority: .utility) { InputService.link().status }.value
+                publish(next)
+            case .unknown(let reason):
+                noteRecoveryUnavailable(reason)
+            case .fresh:
+                loggedRecoveryUnavailable = nil
+            }
+        }
+        updateDiagnostic(for: next)
         updating = false
     }
 
@@ -306,7 +381,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         model.$status.sink { [weak self] value in
             guard let self else { return }
             self.menuItem.button?.toolTip = self.model.inputPeerAddress.flatMap { _ in value?.title } ?? "Fox Ferry"
-            self.updateClipboard(inputConnected: value?.connected == true, desktopHost: self.desktop.activeHost,
+            self.updateClipboard(inputConnected: value?.usable == true, desktopHost: self.desktop.activeHost,
                                  selected: self.workbenchModel.selected)
         }.store(in: &observations)
         model.$diagnostic.compactMap { $0 }.sink { [weak self] value in
@@ -314,12 +389,12 @@ final class LinkController: NSObject, NSApplicationDelegate {
         }.store(in: &observations)
         desktop.$activeHost.sink { [weak self] address in
             guard let self else { return }
-            self.updateClipboard(inputConnected: self.model.status?.connected == true, desktopHost: address,
+            self.updateClipboard(inputConnected: self.model.status?.usable == true, desktopHost: address,
                                  selected: self.workbenchModel.selected)
         }.store(in: &observations)
         workbenchModel.$selected.removeDuplicates().sink { [weak self] address in
             guard let self else { return }
-            self.updateClipboard(inputConnected: self.model.status?.connected == true, desktopHost: self.desktop.activeHost,
+            self.updateClipboard(inputConnected: self.model.status?.usable == true, desktopHost: self.desktop.activeHost,
                                  selected: address)
         }.store(in: &observations)
         workbenchModel.$selected.removeDuplicates().sink { [weak self] address in
@@ -343,12 +418,12 @@ final class LinkController: NSObject, NSApplicationDelegate {
         workbenchModel.$reachability.dropFirst().sink { [weak self] _ in
             guard let self else { return }
             self.redraw()
-            self.updateClipboard(inputConnected: self.model.status?.connected == true,
+            self.updateClipboard(inputConnected: self.model.status?.usable == true,
                                  desktopHost: self.desktop.activeHost, selected: self.workbenchModel.selected)
         }.store(in: &observations)
         workbenchModel.$clipboardModes.dropFirst().sink { [weak self] _ in
             guard let self else { return }
-            self.updateClipboard(inputConnected: self.model.status?.connected == true,
+            self.updateClipboard(inputConnected: self.model.status?.usable == true,
                                  desktopHost: self.desktop.activeHost, selected: self.workbenchModel.selected)
         }.store(in: &observations)
         model.$hop.dropFirst().sink { [weak self] _ in
@@ -402,7 +477,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
                 self.clipboardSync.setTarget(self.workbenchModel.selected, connected: false)
                 self.model.didWake()
                 await self.model.refresh()
-                self.updateClipboard(inputConnected: self.model.status?.connected == true,
+                self.updateClipboard(inputConnected: self.model.status?.usable == true,
                                      desktopHost: self.desktop.activeHost, selected: self.workbenchModel.selected)
                 self.startInbox(for: self.workbenchModel.receivingPeer)
                 await self.desktop.recoverAfterWake()
@@ -701,7 +776,7 @@ struct LinkPanel: View {
                     .truncationMode(.middle)
                 if showsInput {
                     Label(model.diagnostic?.title ?? model.status?.title ?? "Checking input…",
-                          systemImage: model.status?.connected == true ? "checkmark.circle.fill" : "circle")
+                          systemImage: model.status?.usable == true ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)

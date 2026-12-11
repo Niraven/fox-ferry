@@ -5,13 +5,19 @@ struct InputStatus: Equatable, Sendable {
     let serverRunning: Bool
     let tunnelRunning: Bool
     let connected: Bool
+    var reconnecting = false
 
     var title: String {
+        if reconnecting { return "Reconnecting keyboard sharing…" }
         if connected { return "Connected" }
         if !serverRunning { return "Input paused" }
         if !tunnelRunning { return "Tunnel offline" }
         return "Waiting for Linux"
     }
+
+    /// Sharing works and no repair is in flight, so dependent features such as
+    /// clipboard sync can run without racing a restart.
+    var usable: Bool { connected && !reconnecting }
 
     func justConnected(after previous: Self?) -> Bool {
         previous?.connected == false && connected
@@ -33,6 +39,10 @@ struct InputRecovery {
     private var restartPending = false
     private var attempts = 0
     private var retryAfter: TimeInterval = 0
+    private var lostSamples = 0
+
+    /// One late `lsof` sample must not restart a session that already healed.
+    static let lostSamplesBeforeRestart = 2
 
     mutating func requestRestart() {
         restartPending = true
@@ -40,11 +50,26 @@ struct InputRecovery {
         retryAfter = 0
     }
 
+    /// Keep a latched restart for a later poll without counting it as a failure.
+    mutating func deferRestart() {
+        restartPending = true
+    }
+
     mutating func shouldRestart(for link: InputLink, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         if let previous {
             let replacedTunnel = previous.tunnelPID != nil && previous.tunnelPID != link.tunnelPID
-            let lostSocket = previous.connected && !link.connected && previous.serverPID == link.serverPID
-            if replacedTunnel || lostSocket { requestRestart() }
+            if link.connected {
+                lostSamples = 0
+            } else if previous.connected || lostSamples > 0 {
+                lostSamples += 1
+            }
+            if link.serverPID == nil || link.tunnelPID == nil { lostSamples = 0 }
+            if replacedTunnel {
+                requestRestart()
+            } else if lostSamples >= Self.lostSamplesBeforeRestart, !restartPending {
+                lostSamples = 0
+                requestRestart()
+            }
         }
         previous = link
         guard restartPending, now >= retryAfter, link.connected,
@@ -59,6 +84,64 @@ struct InputRecovery {
         restartPending = true
         retryAfter = now + 8
     }
+}
+
+/// How long to wait before asking Linux to restart its input client again.
+/// Pure so the checks script covers the escalation without touching the network.
+struct InputReconnectBackoff: Equatable, Sendable {
+    static let delays: [TimeInterval] = [10, 30, 60]
+    static let attemptLimit = 3
+
+    private(set) var failures = 0
+
+    /// The automatic path stops after the cap so a stale log line cannot drop a
+    /// live session every minute. A fresh accept or a manual reconnect resets it.
+    var canAttempt: Bool { failures < Self.attemptLimit }
+
+    /// Record a failed reconnect and return the delay before the next attempt.
+    mutating func failed() -> TimeInterval {
+        failures = min(failures + 1, Self.attemptLimit)
+        return Self.delays[min(failures - 1, Self.delays.count - 1)]
+    }
+
+    mutating func reset() {
+        failures = 0
+    }
+}
+
+/// One kickstart per quiet window keeps display realign, a manual reconnect,
+/// and stale recovery from restarting Deskflow on top of each other.
+struct KickstartFence: Equatable, Sendable {
+    static let quietPeriod: TimeInterval = 10
+
+    private var last: TimeInterval?
+
+    /// Reserve the next kickstart if the window is quiet, and record it.
+    mutating func allow(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard !isQuiet(now: now) else { return false }
+        last = now
+        return true
+    }
+
+    /// Record a kickstart that another path already performed.
+    mutating func record(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        last = now
+    }
+
+    func isQuiet(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard let last else { return false }
+        return now - last < Self.quietPeriod
+    }
+}
+
+/// Three-state verdict for the log-based stale session check. Unknown is not
+/// healthy: the caller logs why automatic recovery cannot judge the session.
+enum SessionStaleness: Equatable, Sendable {
+    case fresh
+    case stale
+    case unknown(String)
+
+    var isStale: Bool { self == .stale }
 }
 
 struct CitadelActivity: Decodable, Equatable, Sendable {
@@ -270,19 +353,54 @@ enum InputService {
 
     /// Deskflow logs a rejected TLS reconnect while the old socket stays open.
     /// A failure after the last accepted client means the live session is stale.
-    static func sessionLooksStale(log: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Deskflow/local.citadel.deskflow.log"),
-                                  now: Date = Date()) -> Bool {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: log.path),
-              let modified = attributes[.modificationDate] as? Date,
-              now.timeIntervalSince(modified) < 900,
-              let handle = try? FileHandle(forReadingFrom: log) else { return false }
+    static func sessionStaleness(log: URL? = nil, now: Date = Date()) -> SessionStaleness {
+        let url = log ?? deskflowLogURL()
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber,
+              let modified = attributes[.modificationDate] as? Date else {
+            return .unknown("Deskflow’s launch log is not a readable regular file at \(url.path)")
+        }
+        // An idle but healthy session stops writing, so an old log has no verdict.
+        guard now.timeIntervalSince(modified) < 900 else { return .fresh }
+        guard size.intValue > 0 else { return .fresh }
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return .unknown("Deskflow’s launch log could not be opened at \(url.path)")
+        }
         defer { try? handle.close() }
-        guard let end = try? handle.seekToEnd() else { return false }
+        guard let end = try? handle.seekToEnd(), end > 0 else { return .fresh }
         let start = end > 262_144 ? end - 262_144 : 0
         guard (try? handle.seek(toOffset: start)) != nil,
-              let data = try? handle.readToEnd(),
-              let text = String(data: data, encoding: .utf8) else { return false }
+              let data = try? handle.readToEnd() else {
+            return .unknown("Deskflow’s launch log could not be read at \(url.path)")
+        }
+        return tailShowsStaleSession(data) ? .stale : .fresh
+    }
+
+    /// Read the launch agent so a renamed label, a login item, or a custom
+    /// `StandardOutPath` still points at the log Deskflow actually writes.
+    static func deskflowLogURL(in home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        let fallback = home.appendingPathComponent("Library/Deskflow/\(server).log")
+        let agent = home.appendingPathComponent("Library/LaunchAgents/\(server).plist")
+        guard let data = try? Data(contentsOf: agent),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let props = plist as? [String: Any] else { return fallback }
+        func logPath(_ key: String) -> String? {
+            (props[key] as? String).flatMap { validLogPath($0) }
+        }
+        let path = logPath("StandardOutPath") ?? logPath("StandardErrorPath")
+        return path.map { URL(fileURLWithPath: $0) } ?? fallback
+    }
+
+    private static func validLogPath(_ raw: String) -> String? {
+        let path = (raw as NSString).expandingTildeInPath
+        return path.hasPrefix("/") ? path : nil
+    }
+
+    /// Decode the tail window lossily: seeking into the middle of a UTF-8 scalar
+    /// must not disable recovery. A failure after the last accept is stale.
+    static func tailShowsStaleSession(_ data: Data) -> Bool {
+        let text = String(decoding: data, as: UTF8.self)
         var lastAccept = -1
         var lastFailure = -1
         for (index, line) in text.split(separator: "\n").enumerated() {
