@@ -685,8 +685,12 @@ def open_panel(start_hidden, show_handoff=False):
         def present_handoff():
             nonlocal palette
             if palette is not None:
-                palette.present()
-                return
+                # Reusing a hidden window leaves it on Hyprland's special:minimized
+                # workspace, so present() cannot bring it back to the active one.
+                # Recreate it on the workspace the user is looking at.
+                previous = palette
+                palette = None
+                previous.destroy()
             palette = Gtk.ApplicationWindow(application=application, title="Send to Mac · Fox Ferry",
                                             default_width=350, hide_on_close=True)
             palette.set_resizable(False)
@@ -716,6 +720,54 @@ def open_panel(start_hidden, show_handoff=False):
             ))
             panel.append(desktop_on_mac)
 
+            def queue_handoff_path(path):
+                def work():
+                    staging = None
+                    try:
+                        send_path, staging = prepare_drop_item(Path(path))
+                        answer = peer_call("--queue", "file", str(send_path),
+                                           timeout=queue_timeout_for(send_path))
+                    except (ValueError, KeyError, IndexError, OSError, subprocess.SubprocessError) as error:
+                        GLib.idle_add(feedback.set_label, str(error))
+                        return
+                    finally:
+                        if staging is not None:
+                            shutil.rmtree(staging, ignore_errors=True)
+                    try:
+                        ticket = answer["handoffs"][0]["id"]
+                    except (KeyError, IndexError, TypeError):
+                        GLib.idle_add(feedback.set_label, "Queued, but the delivery ticket was missing.")
+                        return
+                    GLib.idle_add(feedback.set_label, "Queued for Mac. Waiting for delivery…")
+
+                    def schedule(attempt):
+                        GLib.timeout_add_seconds(2, check, attempt)
+                        return False
+
+                    def check(attempt=0):
+                        def probe():
+                            try:
+                                result = peer_call(payload={"version": 1, "action": "mac-file-status",
+                                                            "project": ticket})
+                            except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+                                GLib.idle_add(feedback.set_label, "Delivery unconfirmed.")
+                                return
+                            status = result.get("transferStatus")
+                            if status == "delivered":
+                                GLib.idle_add(feedback.set_label, "Delivered to Mac")
+                            elif status == "unknown":
+                                GLib.idle_add(feedback.set_label, "Delivery unconfirmed.")
+                            elif attempt >= 15:
+                                GLib.idle_add(feedback.set_label,
+                                              "Still queued; the Mac will receive it when it reconnects.")
+                            else:
+                                GLib.idle_add(schedule, attempt + 1)
+                        executor.submit(probe)
+
+                    GLib.timeout_add_seconds(2, check, 0)
+
+                executor.submit(work)
+
             def choose_file(_button, images_only=False):
                 picker = Gtk.FileChooserNative.new("Send file to Mac", palette, Gtk.FileChooserAction.OPEN,
                                                    "Send", "Cancel")
@@ -731,10 +783,24 @@ def open_panel(start_hidden, show_handoff=False):
                         chosen = dialog.get_file()
                         path = chosen.get_path() if chosen else None
                         if path:
-                            run_action(
-                                lambda: peer_call("--queue", "file", path, timeout=queue_timeout_for(path)),
-                                "File queued for your Mac.",
-                            )
+                            queue_handoff_path(path)
+                    dialog.destroy()
+                    palette.file_picker = None
+
+                picker.connect("response", selected)
+                picker.show()
+
+            def choose_folder(_button):
+                picker = Gtk.FileChooserNative.new("Send folder to Mac", palette,
+                                                   Gtk.FileChooserAction.SELECT_FOLDER, "Send", "Cancel")
+                palette.file_picker = picker
+
+                def selected(dialog, answer):
+                    if answer == Gtk.ResponseType.ACCEPT:
+                        chosen = dialog.get_file()
+                        path = chosen.get_path() if chosen else None
+                        if path:
+                            queue_handoff_path(path)
                     dialog.destroy()
                     palette.file_picker = None
 
@@ -749,6 +815,9 @@ def open_panel(start_hidden, show_handoff=False):
             screenshot.connect("clicked", lambda button: choose_file(button, images_only=True))
             send_row.append(screenshot)
             panel.append(send_row)
+            folder = Gtk.Button(label="Send folder…")
+            folder.connect("clicked", choose_folder)
+            panel.append(folder)
             link_row = Gtk.Box(spacing=5)
             link = Gtk.Entry(placeholder_text="https://…", hexpand=True)
             link_row.append(link)
