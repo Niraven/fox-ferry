@@ -403,7 +403,7 @@ enum InputService {
         let text = String(decoding: data, as: UTF8.self)
         var lastAccept = -1
         var lastFailure = -1
-        for (index, line) in text.split(separator: "\n").enumerated() {
+        for (index, line) in text.components(separatedBy: .newlines).enumerated() {
             if line.contains("accepted client connection") { lastAccept = index }
             if line.contains("failed to accept secure socket") { lastFailure = index }
         }
