@@ -68,6 +68,8 @@ def read_activity():
 def control(verb):
     result = command("systemctl", "--user", verb, "--", UNIT)
     if result.returncode:
+        if verb == "restart":
+            return "Could not reconnect keyboard and mouse sharing."
         return f"Could not {verb} keyboard and mouse sharing."
     return None
 
@@ -478,6 +480,8 @@ def open_panel(start_hidden, show_handoff=False):
         header.set_title_widget(title)
         action = Gtk.Button(icon_name="media-playback-pause-symbolic", tooltip_text="Pause input", sensitive=False)
         header.pack_end(action)
+        reconnect = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Reconnect input", sensitive=False)
+        header.pack_end(reconnect)
         window.set_titlebar(header)
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11, width_request=248)
@@ -1033,6 +1037,7 @@ def open_panel(start_hidden, show_handoff=False):
                 notice.set_label(error or state["attention"])
                 notice.set_visible(bool(error or state["attention"]))
             action.set_sensitive(state["status"] is not None)
+            reconnect.set_sensitive(state["status"] is not None)
             return False
 
         def update(verb=None):
@@ -1099,6 +1104,7 @@ def open_panel(start_hidden, show_handoff=False):
             return True
 
         action.connect("clicked", lambda _: state["status"] and update("stop" if state["status"]["active"] else "start"))
+        reconnect.connect("clicked", lambda _: state["status"] and update("restart"))
         window.connect("map", lambda *_: (update(), load_activity(force=True), check_delivery()))
         app.connect("shutdown", lambda *_: executor.shutdown(wait=False))
         GLib.timeout_add_seconds(4, tick)
@@ -1122,7 +1128,15 @@ def main():
     group.add_argument("--tray", action="store_true", help="start with the card closed")
     group.add_argument("--open", choices=SHORTCUTS, help="open an installed desktop shortcut")
     group.add_argument("--handoff", action="store_true", help="open the handoff palette")
+    group.add_argument("--reconnect-input", action="store_true", help="restart mouse and keyboard sharing")
     args = parser.parse_args()
+    if args.reconnect_input:
+        error = control("restart")
+        if error:
+            print(json.dumps({"ok": False, "error": error}))
+            return 1
+        print(json.dumps(read_status()))
+        return 0
     if args.handoff:
         action = command("gdbus", "call", "--session", "--dest", "io.github.niraven.handofffox",
                          "--object-path", "/io/github/niraven/handofffox", "--method",

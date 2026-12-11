@@ -259,6 +259,39 @@ enum InputService {
         return try? JSONDecoder().decode(CitadelActivity.self, from: Data(result.output.utf8))
     }
 
+    /// Restart Waynergy on Linux. The TCP pair can outlive the TLS session, and
+    /// only a fresh client connection clears that half-open state.
+    static func reconnectLinux(on address: String) -> Bool {
+        guard let reply = try? PeerClient.request(PeerRequest(action: "input-reconnect"), on: address) else {
+            return false
+        }
+        return reply.ok
+    }
+
+    /// Deskflow logs a rejected TLS reconnect while the old socket stays open.
+    /// A failure after the last accepted client means the live session is stale.
+    static func sessionLooksStale(log: URL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Deskflow/local.citadel.deskflow.log"),
+                                  now: Date = Date()) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: log.path),
+              let modified = attributes[.modificationDate] as? Date,
+              now.timeIntervalSince(modified) < 900,
+              let handle = try? FileHandle(forReadingFrom: log) else { return false }
+        defer { try? handle.close() }
+        guard let end = try? handle.seekToEnd() else { return false }
+        let start = end > 262_144 ? end - 262_144 : 0
+        guard (try? handle.seek(toOffset: start)) != nil,
+              let data = try? handle.readToEnd(),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        var lastAccept = -1
+        var lastFailure = -1
+        for (index, line) in text.split(separator: "\n").enumerated() {
+            if line.contains("accepted client connection") { lastAccept = index }
+            if line.contains("failed to accept secure socket") { lastFailure = index }
+        }
+        return lastFailure > lastAccept
+    }
+
     static func open(_ target: Shortcut, on address: String) -> String? {
         let result = remote(".local/bin/desktop-link --open " + target.rawValue, on: address)
         return result.code == 0 ? nil : "Could not open \(target.rawValue) on Linux."

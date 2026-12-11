@@ -29,6 +29,7 @@ from urllib.parse import urljoin, urlsplit
 import uuid
 
 VERSION = 1
+INPUT_UNIT = os.environ.get("HANDOFF_FOX_INPUT_UNIT", "citadel-waynergy.service")
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "desktop-link/projects.json"
 MAX_REQUEST = 420_000
 MAX_OUTPUT = 48_000
@@ -2099,6 +2100,19 @@ def geometry_from_monitors(monitors):
     }
 
 
+def reconnect_input():
+    """Restart the Linux input client after a half-open TLS session."""
+    if sys.platform != "linux":
+        raise RequestError("Mouse and keyboard sharing is only available on Linux.")
+    completed = subprocess.run(
+        ("systemctl", "--user", "restart", "--", INPUT_UNIT),
+        capture_output=True, text=True, timeout=15, env=graphical_environment(), check=False,
+    )
+    if completed.returncode:
+        raise RequestError("Could not reconnect mouse and keyboard sharing.")
+    return {}
+
+
 def input_geometry():
     env = graphical_environment()
     hyprctl = shutil.which("hyprctl", path=env.get("PATH"))
@@ -2186,6 +2200,8 @@ def request(payload):
         return reply
     if action == "input-geometry":
         return input_geometry()
+    if action == "input-reconnect":
+        return reconnect_input()
     if action == "open-link":
         open_desktop(browser_url(payload.get("url")))
         return {}

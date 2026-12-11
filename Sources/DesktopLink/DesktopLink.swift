@@ -22,6 +22,7 @@ final class LinkModel: ObservableObject {
     private var readingLayout = false
     private var savingLayout = false
     private var nextInputCheck: TimeInterval = 0
+    private var nextInputRecovery: TimeInterval = 0
     private var displayRealignTask: Task<Void, Never>?
     private var ignoringDisplayChanges = false
     private var displayChangePending = false
@@ -34,6 +35,19 @@ final class LinkModel: ObservableObject {
     func setPaused(_ pause: Bool) async {
         guard !updating else { return }
         await update(pause: pause)
+    }
+
+    func reconnectInput() async {
+        guard let inputPeerAddress, !updating else { return }
+        updating = true
+        message = nil
+        let reconnected = await Task.detached(priority: .userInitiated) {
+            InputService.reconnectLinux(on: inputPeerAddress)
+        }.value
+        message = reconnected ? nil : "Could not reconnect keyboard sharing."
+        recovery = InputRecovery()
+        updating = false
+        await refresh()
     }
 
     func didWake() {
@@ -159,6 +173,19 @@ final class LinkModel: ObservableObject {
             nextInputCheck = 0
         }
         updateDiagnostic(for: next)
+        if next.connected, let inputPeerAddress {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now >= nextInputRecovery,
+               await Task.detached(priority: .utility) { InputService.sessionLooksStale() }.value {
+                nextInputRecovery = now + 60
+                let reconnected = await Task.detached(priority: .userInitiated) {
+                    InputService.reconnectLinux(on: inputPeerAddress)
+                }.value
+                message = reconnected ? "Reconnected keyboard sharing." : "Could not reconnect keyboard sharing."
+                recovery = InputRecovery()
+                next = await Task.detached(priority: .utility) { InputService.link().status }.value
+            }
+        }
         updating = false
     }
 
@@ -747,6 +774,12 @@ struct LinkPanel: View {
                     Task { await model.setPaused(status.serverRunning) }
                 }
                 .disabled(model.updating)
+                if status.serverRunning {
+                    Button("Reconnect keyboard sharing") {
+                        Task { await model.reconnectInput() }
+                    }
+                    .disabled(model.updating)
+                }
             }
             Divider()
             Button("All controls…", action: workbench)

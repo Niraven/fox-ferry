@@ -187,6 +187,23 @@ struct InputServiceChecks {
         let oldReply = try! JSONDecoder().decode(PeerReply.self, from: Data(#"{"version":1,"ok":true,"system":"Linux"}"#.utf8))
         precondition(oldReply.leftStart == nil && oldReply.rightEnd == nil && oldReply.width == nil && oldReply.height == nil)
 
+        let staleDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fox-ferry-stale-\(UUID().uuidString)", isDirectory: true)
+        try! FileManager.default.createDirectory(at: staleDir, withIntermediateDirectories: true)
+        let staleLog = staleDir.appendingPathComponent("deskflow.log")
+        try! "accepted client connection\nfailed to accept secure socket\n".write(
+            to: staleLog, atomically: true, encoding: .utf8)
+        precondition(InputService.sessionLooksStale(log: staleLog))
+        try! "failed to accept secure socket\naccepted client connection\n".write(
+            to: staleLog, atomically: true, encoding: .utf8)
+        precondition(!InputService.sessionLooksStale(log: staleLog))
+        try! "accepted client connection\nfailed to accept secure socket\n".write(
+            to: staleLog, atomically: true, encoding: .utf8)
+        try! FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -1_000)], ofItemAtPath: staleLog.path)
+        precondition(!InputService.sessionLooksStale(log: staleLog))
+        try? FileManager.default.removeItem(at: staleDir)
+
         let healthy = CitadelActivity(reviews: 0, workspaceFreeGiB: 699)
         let attention = CitadelActivity(reviews: 2, workspaceFreeGiB: 14)
         precondition(!healthy.needsAttention)
