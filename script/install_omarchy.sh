@@ -17,4 +17,11 @@ sed "s|^Exec=desktop-link$|Exec=\"$HOME/.local/bin/desktop-link\"|" \
 chmod 644 "$desktop"
 sed '/^Exec=/s/$/ --tray/' "$desktop" > "$autostart_root/io.github.niraven.handofffox.desktop"
 chmod 644 "$autostart_root/io.github.niraven.handofffox.desktop"
+# The half-open session limits are optional: an old checkout, a missing user
+# systemd, or no running Waynergy unit leaves the tray install untouched.
+watchdog="$root/script/install_input_watchdog.sh"
+if [ -f "$watchdog" ]; then
+    bash "$watchdog" --quiet || \
+        printf 'Input watchdog limits were not installed. The tray is installed.\n' >&2
+fi
 "$HOME/.local/bin/desktop-link" --status

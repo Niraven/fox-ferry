@@ -40,6 +40,24 @@ def just_connected(previous, current):
     return previous is False and current is True
 
 
+def read_doctor():
+    """Read the input service, its process, its socket, and its limits."""
+    status = read_status()
+    limits = command("systemctl", "--user", "show", "-p", "RuntimeMaxUSec", "-p", "Restart", "--", UNIT)
+    fields = dict(line.split("=", 1) for line in limits.stdout.splitlines() if "=" in line)
+    process = command("pgrep", "-x", "waynergy")
+    listener = command("ss", "-Hltn", "sport = :24800")
+    return {
+        "unit": UNIT,
+        "active": status["active"],
+        "connected": status["connected"],
+        "waynergy": process.returncode == 0 and bool(process.stdout.strip()),
+        "socket": listener.returncode == 0 and bool(listener.stdout.strip()),
+        "runtimeMax": fields.get("RuntimeMaxUSec", ""),
+        "restart": fields.get("Restart", ""),
+    }
+
+
 def read_json(*args):
     try:
         result = command(*args)
@@ -1124,6 +1142,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--status", action="store_true", help="read the local link status as JSON")
+    group.add_argument("--doctor", action="store_true", help="read the input service diagnostics as JSON")
     group.add_argument("--activity", action="store_true", help="read tool and agent health as JSON")
     group.add_argument("--tray", action="store_true", help="start with the card closed")
     group.add_argument("--open", choices=SHORTCUTS, help="open an installed desktop shortcut")
@@ -1149,6 +1168,9 @@ def main():
         return 0
     if args.status:
         print(json.dumps(read_status()))
+        return 0
+    if args.doctor:
+        print(json.dumps(read_doctor()))
         return 0
     if args.open:
         open_shortcut(args.open)
