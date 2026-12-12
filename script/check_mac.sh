@@ -34,3 +34,6 @@ swiftc -swift-version 6 -parse-as-library "$source/FileDropSupport.swift" \
 swiftc -parse-as-library "$source"/{FoxDesign,PeerClient,LinuxJobs,Handoff,RemoteDesktop,EdgeDropShelf}.swift \
     script/EdgeDropShelfChecks.swift -o "$check_dir/edge-drop"
 "$check_dir/edge-drop"
+swiftc -parse-as-library "$source"/{Handoff,ClipboardSync,ClipboardTransfer,PeerClient,LinuxJobs}.swift \
+    script/ClipboardSyncChecks.swift -o "$check_dir/clipboard"
+"$check_dir/clipboard"

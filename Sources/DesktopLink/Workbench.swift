@@ -314,20 +314,6 @@ final class WorkbenchModel: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
-    func sendFile(_ file: URL, volume: String, to address: String? = nil) async {
-        guard running == nil, let target = address ?? selected, peers.contains(where: { $0.address == target }) else { return }
-        running = "Sending file"
-        error = nil
-        notice = nil
-        defer { running = nil }
-        do {
-            let path = try await deliverFile(file, to: target, volume: volume)
-            notice = "Saved on \(deviceName(target)): \(path)"
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
     func deviceName(_ address: String) -> String {
         peers.first(where: { $0.address == address })?.name ?? address
     }
@@ -351,15 +337,15 @@ final class WorkbenchModel: ObservableObject {
         guard let target = selected, running == nil else { return }
         let destination = sendVolume
         let panel = NSOpenPanel()
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = !imagesOnly
+        panel.allowsMultipleSelection = !imagesOnly
         panel.prompt = "Send"
         panel.title = "Send to \(deviceName(target))"
-        panel.message = "\(deviceName(target)) · \(volumeName(destination))\nChoose one file up to 10 GiB."
+        panel.message = "\(deviceName(target)) · \(volumeName(destination))\nUp to 10 GiB per file. Folders are sent as ZIPs."
         if imagesOnly { panel.allowedContentTypes = [.image] }
         panel.begin { answer in
-            guard answer == .OK, let file = panel.url else { return }
-            Task { await self.sendFile(file, volume: destination, to: target) }
+            guard answer == .OK, !panel.urls.isEmpty else { return }
+            _ = self.startSending(panel.urls, to: target, volume: destination)
         }
     }
 
@@ -369,12 +355,19 @@ final class WorkbenchModel: ObservableObject {
             error = "Pair a Linux device before dropping files."
             return false
         }
+        return startSending(items, to: target, volume: sendVolume)
+    }
+
+    private func startSending(_ items: [URL], to target: String, volume: String) -> Bool {
+        guard peers.contains(where: { $0.address == target }) else {
+            error = "Pair the destination again before sending."
+            return false
+        }
         guard running == nil else {
-            error = "Wait for the current action to finish, then drop the files again."
+            error = "Wait for the current action to finish, then send the files again."
             return false
         }
 
-        let volume = sendVolume
         let device = deviceName(target)
         running = items.count == 1 ? "Sending to \(device)…" : "Sending \(items.count) items to \(device)…"
         error = nil
@@ -633,33 +626,42 @@ final class WorkbenchModel: ObservableObject {
     }
 }
 
+struct ClipboardActions: View {
+    @ObservedObject var model: WorkbenchModel
+    @ObservedObject var sync: ClipboardSync
+
+    var body: some View {
+        if let target = model.selected {
+            Toggle("Automatic with \(model.selectedName)", isOn: Binding(
+                get: { sync.isEnabled(for: target) },
+                set: { sync.setEnabled($0, for: target) }
+            ))
+            if sync.isEnabled(for: target) {
+                Text(sync.address == target && sync.ready ? "Automatic sharing connected" : "Waiting for its input or desktop link")
+            }
+            Divider()
+        }
+        Button("Send to \(model.selectedName)") {
+            Task { await model.transferClipboard(.sendToLinux) }
+        }
+        Button("Copy from \(model.selectedName)") {
+            Task { await model.transferClipboard(.copyFromLinux) }
+        }
+    }
+}
+
 struct ClipboardMenu: View {
     @ObservedObject var model: WorkbenchModel
     @ObservedObject var sync: ClipboardSync
 
     var body: some View {
         Menu {
-            if let target = model.selected {
-                Toggle("Automatic with \(model.selectedName)", isOn: Binding(
-                    get: { sync.isEnabled(for: target) },
-                    set: { sync.setEnabled($0, for: target) }
-                ))
-                if sync.isEnabled(for: target) {
-                    Text(sync.address == target && sync.ready ? "Automatic sharing connected" : "Waiting for its input or desktop link")
-                }
-                Divider()
-            }
-            Button("Send to \(model.selectedName)") {
-                Task { await model.transferClipboard(.sendToLinux) }
-            }
-            Button("Copy from \(model.selectedName)") {
-                Task { await model.transferClipboard(.copyFromLinux) }
-            }
+            ClipboardActions(model: model, sync: sync)
         } label: {
             Text(model.clipboardBusy ? "Copying…" : "Clipboard")
         }
         .fixedSize(horizontal: true, vertical: false)
-        .help("Transfer plain text with the selected Linux device")
+        .help("Share the clipboard with the selected Linux device")
         .disabled(model.selected == nil || model.clipboardBusy)
     }
 }

@@ -657,7 +657,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
             window.isFloatingPanel = false
             window.level = .normal
             window.hidesOnDeactivate = true
-            let view = NSHostingController(rootView: QuickActions(model: workbenchModel, desktop: desktop, inbox: inbox,
+            let view = NSHostingController(rootView: QuickActions(model: workbenchModel, clipboardSync: clipboardSync, desktop: desktop, inbox: inbox,
                 input: model,
                 close: { [weak window] in window?.orderOut(nil) },
                 workbench: { [weak self] in self?.showWorkbench() }))
@@ -749,12 +749,12 @@ struct LinkPanel: View {
                 firstRun
             } else {
                 OpenDesktopMenu(desktop: desktop, address: devices.selected)
-                if showsInput { inputLayoutControl }
                 if reachability.isUnreachable { recovery }
                 sendRow
                 if enteringLink { linkRow }
                 FoxTransferFeedback(inbox: inbox, address: devices.selected, device: devices.selectedName,
                                     busy: devices.running != nil)
+                if showsInput { inputLayoutControl }
                 lastProject
                 if showsJobs { jobActivity }
                 if showsAgents, !devices.agentsUnavailable { agentRow }
@@ -768,8 +768,9 @@ struct LinkPanel: View {
             }
             footer
         }
-        .padding(12)
-        .frame(width: 264, alignment: .leading)
+        .padding(15)
+        .frame(width: 318, alignment: .leading)
+        .background(palette.panel)
         .fixedSize(horizontal: false, vertical: true)
         .onExitCommand(perform: close)
         .task(id: showsJobs ? devices.selected : nil) {
@@ -796,6 +797,7 @@ struct LinkPanel: View {
         }
         .onChange(of: devices.selected) { _, _ in
             enteringLink = false
+            showsInputLayout = false
             link = ""
         }
         .task(id: showsAgents ? devices.selected : nil) {
@@ -804,6 +806,7 @@ struct LinkPanel: View {
         }
         .onDisappear {
             targetingFile = false
+            showsInputLayout = false
             enteringLink = false
         }
     }
@@ -813,14 +816,18 @@ struct LinkPanel: View {
             FoxCompanion(attentive: targetingFile, reaction: reaction)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(devices.selected.map { devices.deviceName($0) } ?? "Fox Ferry")
-                    .font(.system(size: 14, weight: .semibold))
+                Text(devices.selected == nil ? "Fox Ferry" : devices.selectedName)
+                    .help(devices.selected ?? "Fox Ferry")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if showsInput {
-                    Label(model.diagnostic?.title ?? model.status?.title ?? "Checking input…",
-                          systemImage: model.status?.usable == true ? "checkmark.circle.fill" : "circle")
+                    HStack(spacing: 5) {
+                        Circle().fill(model.status?.usable == true ? palette.success : palette.textTertiary)
+                            .frame(width: 7, height: 7)
+                        Text(model.diagnostic?.title ?? model.status?.title ?? "Checking input…")
+                    }
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -842,8 +849,8 @@ struct LinkPanel: View {
             Spacer(minLength: 0)
             optionsMenu
         }
-        .padding(10)
-        .foxCard()
+        .padding(.bottom, 3)
+        .contentShape(Rectangle())
         .dropDestination(for: URL.self) { items, _ in
             guard devices.acceptFileDrop(items) else { return false }
             close()
@@ -859,6 +866,9 @@ struct LinkPanel: View {
                              peerName: devices.selectedName) { edge in
                 Task { await model.setLayout(edge) }
             }
+            if showsInputLayout, let address = devices.selected {
+                ProtectedTyping(address: address).id(address)
+            }
             if model.status?.connected != true, let detail = model.diagnostic?.detail {
                 Text(detail)
                     .font(.system(size: 11))
@@ -866,10 +876,11 @@ struct LinkPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } label: {
-            Label("Mouse layout", systemImage: "cursorarrow.motionlines")
-                .font(.system(size: 11, weight: .medium))
+            Label("Mouse & keyboard", systemImage: "keyboard")
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(palette.textPrimary)
         }
+        .padding(.vertical, 6)
         .task(id: showsInputLayout) {
             if showsInputLayout { await model.loadLayout() }
         }
@@ -891,8 +902,6 @@ struct LinkPanel: View {
                     workbench()
                     Task { await devices.diagnose() }
                 }
-                Divider()
-                ClipboardMenu(model: devices, sync: clipboardSync)
             }
             if showsInput, let status = model.status {
                 Button(status.serverRunning ? "Pause keyboard sharing" : "Resume keyboard sharing") {
@@ -1104,14 +1113,18 @@ struct LinkPanel: View {
     }
 
     private var sendRow: some View {
-        HStack(spacing: 6) {
-            Button { close(); devices.chooseFile() } label: {
-                Label("Send file…", systemImage: "arrow.up.doc")
+        VStack(spacing: 8) {
+            HStack {
+                Text("Send to Linux")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                destinationMenu
             }
-            .buttonStyle(FoxSecondaryButtonStyle())
-            .disabled(devices.running != nil || reachability.isUnreachable)
-            destinationMenu
-            Spacer(minLength: 0)
+            SendActions(model: devices, sync: clipboardSync, close: close) {
+                enteringLink.toggle()
+                linkFocused = enteringLink
+            }
         }
     }
 
@@ -1129,11 +1142,7 @@ struct LinkPanel: View {
                 }
             }
             Divider()
-            Button("Send a link…") {
-                enteringLink = true
-                linkFocused = true
-            }
-            Button("Choose receive folder…") { devices.chooseReceiveFolder() }
+            Button("Choose receive folder…") { close(); devices.chooseReceiveFolder() }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "internaldrive")
@@ -1143,14 +1152,13 @@ struct LinkPanel: View {
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(palette.textSecondary)
             .padding(.horizontal, 8)
-            .frame(height: 30)
-            .background(palette.sunken, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(palette.border))
+            .frame(maxWidth: 158, minHeight: 26, alignment: .trailing)
+            .contentShape(Rectangle())
         }
         .menuIndicator(.hidden)
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("Where this lands on Linux")
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .help("Where files land on Linux")
         .accessibilityLabel("Destination, \(devices.volumeName(devices.sendVolume))")
     }
 
@@ -1264,8 +1272,12 @@ struct LinkPanel: View {
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Button("All controls", action: workbench)
-                .buttonStyle(FoxSecondaryButtonStyle(compact: true))
+            Button(action: workbench) {
+                Label("All controls", systemImage: "slider.horizontal.3")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+            }
+            .buttonStyle(.plain)
             Spacer(minLength: 0)
             if devices.selected != nil, case .unreachable = reachability,
                let seen = devices.lastSeen[devices.selected ?? ""] {

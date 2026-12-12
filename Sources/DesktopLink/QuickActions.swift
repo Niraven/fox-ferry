@@ -2,6 +2,7 @@ import SwiftUI
 
 struct QuickActions: View {
     @ObservedObject var model: WorkbenchModel
+    @ObservedObject var clipboardSync: ClipboardSync
     @ObservedObject var desktop: RemoteDesktop
     @ObservedObject var inbox: HandoffInbox
     @ObservedObject var input: LinkModel
@@ -35,6 +36,8 @@ struct QuickActions: View {
                             Image(systemName: "display")
                             Text(desktop.activeHost == desktopPeer ? "Resume Desktop" : "Open Desktop")
                             Text("· \(model.deviceName(desktopPeer))")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
                                 .foregroundStyle(palette.onAccent.opacity(0.7))
                             Spacer(minLength: 0)
                         }
@@ -43,10 +46,14 @@ struct QuickActions: View {
                     .disabled(desktop.opening)
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Send to \(model.selectedName)")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                        .accessibilityAddTraits(.isHeader)
+                    HStack {
+                        Text("Send to \(model.volumeName(model.sendVolume))")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(2)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        sendOptions
+                    }
                     if enteringLink {
                         linkRow
                     } else {
@@ -69,16 +76,17 @@ struct QuickActions: View {
                 Button("Pair a Linux computer…", action: workbench)
                     .buttonStyle(FoxPrimaryButtonStyle())
             }
-            if let detail = model.error ?? desktop.message {
+            if let detail = model.error ?? model.running ?? desktop.message ?? model.clipboardFeedback ?? model.notice {
                 Text(detail)
                     .font(.system(size: 11))
-                    .foregroundStyle(model.error != nil ? palette.danger : palette.warning)
+                    .foregroundStyle(model.error != nil ? palette.danger : palette.textSecondary)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
+        .padding(15)
         .frame(width: 332, alignment: .leading)
+        .background(palette.panel)
         .onExitCommand(perform: close)
         .onDisappear {
             targetingFile = false
@@ -125,48 +133,43 @@ struct QuickActions: View {
     }
 
     private var sendRow: some View {
-        HStack(spacing: 6) {
-            Button("Send file…") { close(); model.chooseFile() }
-                .buttonStyle(FoxSecondaryButtonStyle())
-                .disabled(model.running != nil)
-            Button("Send link…") {
-                enteringLink = true
-                linkFocused = true
-            }
-            .buttonStyle(FoxSecondaryButtonStyle())
-            .disabled(model.running != nil)
-            Spacer(minLength: 0)
-            Menu {
-                if model.volumes.count > 1 {
-                    Picker("File destination", selection: Binding(
-                        get: { model.sendVolume },
-                        set: { model.setSendVolume($0) }
-                    )) {
-                        ForEach(model.volumes) { volume in Text(volume.name).tag(volume.id) }
-                    }
-                    Divider()
-                }
-                Button("Send screenshot…") { close(); model.chooseFile(imagesOnly: true) }
-                Button("Choose receive folder…") { close(); model.chooseReceiveFolder() }
-                Divider()
-                if let target = model.selected {
-                    Toggle("Receive handoffs from \(model.selectedName)", isOn: Binding(
-                        get: { model.receivingPeer == target },
-                        set: { model.enableReceiving(from: $0 ? target : nil) }
-                    ))
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary)
-                    .frame(width: 28, height: 30)
-                    .contentShape(Rectangle())
-            }
-            .menuIndicator(.hidden)
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .accessibilityLabel("More send options")
+        SendActions(model: model, sync: clipboardSync, close: close) {
+            enteringLink = true
+            linkFocused = true
         }
+    }
+
+    private var sendOptions: some View {
+        Menu {
+            if model.volumes.count > 1 {
+                Picker("File destination", selection: Binding(
+                    get: { model.sendVolume },
+                    set: { model.setSendVolume($0) }
+                )) {
+                    ForEach(model.volumes) { volume in Text(volume.name).tag(volume.id) }
+                }
+                Divider()
+            }
+            Button("Send screenshot…") { close(); model.chooseFile(imagesOnly: true) }
+            Button("Choose receive folder…") { close(); model.chooseReceiveFolder() }
+            Divider()
+            if let target = model.selected {
+                Toggle("Receive handoffs from \(model.selectedName)", isOn: Binding(
+                    get: { model.receivingPeer == target },
+                    set: { model.enableReceiving(from: $0 ? target : nil) }
+                ))
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(palette.textSecondary)
+                .frame(width: 28, height: 30)
+                .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityLabel("More send options")
     }
 
     private var linkRow: some View {

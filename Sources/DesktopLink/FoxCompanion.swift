@@ -51,13 +51,13 @@ struct FoxCompanion: View {
                     .transition(.opacity)
             }
         }
-        .frame(width: 38, height: 38)
+        .frame(width: 46, height: 46)
         .background(
-            LinearGradient(colors: [palette.raisedTop, palette.sunken],
+            LinearGradient(colors: [palette.accent.opacity(0.08), palette.accent.opacity(0.21)],
                            startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            in: Circle()
         )
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.border))
+        .overlay(Circle().strokeBorder(palette.border))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onChange(of: reaction) { _, _ in

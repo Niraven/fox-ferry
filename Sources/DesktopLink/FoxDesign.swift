@@ -7,6 +7,9 @@ struct FoxPalette {
 
     private var dark: Bool { scheme == .dark }
 
+    var panel: Color {
+        dark ? Color(red: 0.145, green: 0.132, blue: 0.128) : Color(red: 1, green: 0.975, blue: 0.948)
+    }
     var accent: Color {
         dark ? Color(red: 0.94, green: 0.54, blue: 0.33) : Color(red: 0.73, green: 0.29, blue: 0.14)
     }
@@ -99,12 +102,12 @@ struct FoxPrimaryButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity, minHeight: compact ? 28 : 36)
             .padding(.horizontal, 9)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: compact ? 12 : 18, style: .continuous)
                     .fill(LinearGradient(colors: [palette.accent, palette.accent.opacity(configuration.isPressed ? 0.75 : 0.88)],
                                          startPoint: .top, endPoint: .bottom))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: compact ? 12 : 18, style: .continuous)
                     .strokeBorder(palette.onAccent.opacity(0.12))
             )
             .shadow(color: palette.accent.opacity(configuration.isPressed ? 0 : 0.28),

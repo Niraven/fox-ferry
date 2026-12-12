@@ -184,37 +184,42 @@ struct OpenDesktopMenu: View {
 
     var body: some View {
         if let address {
-            HStack(spacing: 2) {
+            HStack(spacing: 0) {
                 Button {
                     Task { await desktop.showOrOpen(host: address) }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "display")
-                        Text(desktop.opening ? "Connecting…" : "Open Desktop")
+                        Text(desktop.opening ? "Connecting…" : desktop.activeHost == address ? "Resume Desktop" : "Open Desktop")
                         Text("· \(modeName)")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.onAccent.opacity(0.7))
                         Spacer(minLength: 0)
                     }
+                    .padding(.leading, 16)
+                    .frame(minHeight: 40)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.onAccent)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(FoxPrimaryButtonStyle())
+                .buttonStyle(.plain)
+                Rectangle().fill(palette.onAccent.opacity(0.32)).frame(width: 1, height: 20)
                 Menu {
                     choices(for: address)
                 } label: {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(palette.onAccent)
-                        .frame(width: 32, height: 36)
+                        .frame(width: 42, height: 40)
                         .contentShape(Rectangle())
                 }
                 .menuIndicator(.hidden)
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .background(palette.accent.opacity(0.7),
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .accessibilityLabel("Desktop options")
                 .help("Choose a display mode or reconnect")
             }
+            .background(palette.accent.gradient, in: Capsule())
             .disabled(desktop.opening)
         }
     }
