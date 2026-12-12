@@ -1,45 +1,43 @@
 # Fox Ferry
 
-**Send files to Linux and open your Linux desktop from the Mac menu bar.**
+**Move between your Mac and Linux desktop with one keyboard and mouse.**
 
-Pair a Linux computer you already reach over SSH. Use Fox Ferry to send it a file, return to a saved project, or check a running job. If Linux is running a supported graphical session, you can also open its desktop in a Mac window.
+Slide the pointer across the shared edge, paste a screenshot, or drop a folder onto the fox. Fox Ferry lives in the Mac menu bar and the Linux tray. You can also open the Linux desktop in a Mac window when the other screen is out of reach.
 
-[Build from source](docs/SETUP.md) · [Preview releases](https://github.com/Niraven/fox-ferry/releases) · [Tell us what works on your setup](https://github.com/Niraven/fox-ferry/issues/new?template=preview-feedback.md)
+[Get started](docs/SETUP.md) · [Supported setups](docs/SUPPORT.md) · [Preview builds](https://github.com/Niraven/fox-ferry/releases) · [Report a problem](https://github.com/Niraven/fox-ferry/issues/new?template=preview-feedback.md)
 
-**Experimental source preview.** The Mac build uses an ad-hoc signature. A signed and notarized installer is still planned. The support matrix lists which actions have been verified on each setup. [Support matrix](docs/SUPPORT.md)
+![The Mac menu with Files, Link and Clipboard beside the Linux tray with the edge shelf and Protected typing](docs/images/mac-menu.png)
 
-[Watch the launch film (11 seconds)](docs/media/fox-ferry-launch.mp4) · [Watch the vertical cut (11 seconds)](docs/media/fox-ferry-teaser.mp4)
+**Source preview** for Apple Silicon Macs running macOS 14 or later. Omarchy with Hyprland is the primary Linux desktop. The Mac app is signed locally. Developer ID signing and notarization are pending.
 
-![Fox Ferry menu bar popover with Open Desktop, Send and projects, and Clipboard controls](docs/images/mac-menu.png)
+## Try a handoff
 
-## What you can do
+1. [Build Fox Ferry](docs/SETUP.md#what-you-need) and pair the Linux SSH address you already use. Check the host fingerprint before trusting a new device. Fox Ferry installs a user-level receiver over SSH.
+2. On the Mac, choose **Files** or drop a file onto the menu-bar fox. Check the destination in **All controls → Transfer inbox**. Retry there if the connection drops.
+3. For the return trip, enable **Receive handoffs** for that device and [install the Linux tray](docs/SETUP.md#quick-actions-clipboard-and-projects). Choose **Show edge shelf** on Linux and drop a file onto the fox. It can wait in the queue until the Mac returns.
 
-| When you need to… | Use Fox Ferry to… |
+## Work across both screens
+
+| What you want to do | Where to start |
 | --- | --- |
-| Finish something on Linux | Resume a Hyprland desktop in Mirror or Private Screen and keep your preferred scale. |
-| Move a file, link, or snippet | Choose a destination, send a file, and check its receipt in the transfer inbox. Send links or share plain text with a graphical Linux session. |
-| Use one keyboard and mouse | With input sharing already configured, choose which edge of the Mac screen leads to Linux. |
-| Pick up a project or run a job | Open a saved Linux folder or start an approved build preset that keeps running if your Mac disconnects. |
+| Move the pointer between screens | With Deskflow and Waynergy configured, open **Mouse & keyboard** and choose the side Linux sits on. Fox Ferry checks for display changes while connected. |
+| Stop a delayed key release from repeating a letter | Enable [Protected typing](docs/SETUP.md#protected-typing) with the patched Waynergy client. Holding a letter sends it once. Backspace and arrows still repeat. |
+| Copy on one computer and paste on the other | Use **Clipboard** for plain text. Opt into automatic sync per device for new text and PNG screenshots over an active input or desktop connection. |
+| See Linux on your Mac | Choose **Open Desktop** to mirror the display or use a private screen. Press **Shift + Esc** to release the viewer keyboard. |
+| Pick up a project | Open a saved folder or run a Linux-approved job. A job can keep running while the Mac disconnects. |
 
-Pairing uses your existing SSH access. The Mac checks the Linux host key and installs a user-level receiver when needed. A Tailscale connection was used in the live desktop test. The Linux machine can also be reached through a verified SSH alias on your network.
+Use **Control + Option + J** on Mac or the optional **Ctrl + Alt + J** shortcut on Linux for Quick Actions. Closing the panel leaves transfers running.
 
-The fox reacts to reconnects and can show the state of an approved Linux job. Drop local files or folders onto the Mac menu-bar fox icon, Mac Quick Actions, or the Linux tray card to send them to the paired device.
+Files, links and clipboard data travel over your existing SSH connection. Linux-to-Mac files use a queue that the Mac checks, so the Mac needs no incoming SSH connection. [How handoffs work](docs/ARCHITECTURE.md) · [Security](SECURITY.md)
 
-## Try the source preview
+## Install and maintain
 
-1. Build the Mac app on Apple Silicon and pair a Linux SSH address. [Setup guide](docs/SETUP.md)
-2. Open the fox menu, check the destination beside **Send file…**, then choose a small file. The transfer inbox shows where it landed and lets you retry an interrupted send. [Send your first file](docs/SETUP.md#send-your-first-file)
-3. To see your Linux screen, sign in to a supported Hyprland session, set up desktop sharing, and choose **Open Desktop** on the Mac. [Desktop setup](docs/SETUP.md#open-the-linux-desktop)
+[Setup and upgrades](docs/SETUP.md) · [Optional hourly updates](docs/UPDATES.md) · [Input recovery](docs/WAYNERGY.md) · [Cloud and headless Linux](docs/SETUP.md#cloud-and-headless-linux)
 
-## What’s next
+[Watch the 11-second launch film](docs/media/fox-ferry-launch.mp4) · [Vertical cut](docs/media/fox-ferry-teaser.mp4)
 
-1. Verify physical sleep and wake, LAN-to-Tailscale recovery, and different keyboard and display setups.
-2. Time a first pairing on a clean Mac and verify which actions work on Omarchy, another Hyprland distro, and headless Linux.
-3. Test a Developer ID-signed, notarized Mac installer on a clean Mac.
+## Contribute
 
-[Product vision](VISION.md) · [Roadmap and acceptance tests](docs/ROADMAP.md) · [Contributor instructions](AGENTS.md)
+[Vision](VISION.md) · [Roadmap](docs/ROADMAP.md) · [Development and tests](docs/DEVELOPMENT.md) · [Contributing](CONTRIBUTING.md) · [Receiver protocol](docs/PROTOCOL.md) · [Glossary](docs/GLOSSARY.md) · [Changelog](CHANGELOG.md)
 
-[Development and upstream updates](docs/DEVELOPMENT.md) · [MIT license](LICENSE) · [Third-party notices](dependencies/licenses/README.md)
-
-**Project files** · [Glossary](docs/GLOSSARY.md) · [Security policy](SECURITY.md) · [Receiver protocol](docs/PROTOCOL.md) · [Support matrix](docs/SUPPORT.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
-
+[MIT license](LICENSE) · [Third-party notices](dependencies/licenses/README.md)

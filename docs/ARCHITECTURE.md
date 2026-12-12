@@ -24,18 +24,23 @@ with host-key checking on and forwarding off.
 | Action | Mac → Linux | Linux → Mac | Why the asymmetry |
 | --- | --- | --- | --- |
 | Open or resume the desktop | Yes | **No** | Only Linux runs a capture server. The bundled viewer is a Gliff *client*; there is nothing on macOS for a Linux client to attach to. |
-| Send a file | Yes, 128 MiB, SHA-256, durable ticket | Yes, up to 12 queued while the Mac is away | Linux→Mac is a pull: the tray writes an outbox entry, the Mac polls `pending`, downloads, verifies, then `ack`s. |
+| Send a file | Yes, 10 GiB, SHA-256, durable ticket | Yes, up to 12 queued while the Mac is away | Linux→Mac is a pull: the tray writes an outbox entry, the Mac polls `pending`, downloads, verifies, then `ack`s. |
 | Send a link | Yes, opens on Linux | Yes, opens on the Mac | Same queue as files. |
 | Clipboard, manual | Yes | Yes | `clipboard-put` / `clipboard-get` are symmetric requests. |
-| Clipboard, automatic | Yes | Yes, when a device is opted in | Needs an active desktop or input pairing. |
+| Clipboard, automatic | Yes | Yes, when a device is opted in | Needs active desktop or input sharing, or a reachable headless clipboard. |
 | Open a saved project | Yes | No | Projects are a Linux-side concept: a folder path plus approved presets under `~/.config/desktop-link/projects.json`. |
 | Run an approved preset | Yes, Linux executes | No | Jobs are deliberately privileged on the side that runs them. |
-| Shared keyboard and mouse | Mac input drives Linux | — | Separate from this protocol: Deskflow server on the Mac, Waynergy on Linux, over an SSH local forward to port 24800. |
+| Shared keyboard and mouse | Mac input drives Linux | — | Separate from this protocol: Deskflow server on the Mac, Waynergy on Linux, over an SSH reverse forward to port 24800. |
 
-So the answer to "can it go the other way" is: handoffs already do, the desktop
-does not. Linux can push a file, a link, or a clipboard item into the Mac without
-any Linux-side viewing capability, because that path needs no listener on the Mac.
-Anything that has to *act* on the Mac needs something on the Mac listening.
+## Keeping handoffs independent
+
+The Mac menu and Quick Actions share the same send controls. Choosing files and dropping them capture the target and volume before preparation. Folders are archived one at a time. The Linux tray and temporary edge shelf use one queue and one receipt tracker. Only an acknowledgment marks a ticket delivered.
+
+Automatic clipboard sync binds one selection baseline to each connected device. A disconnect cancels pending image conversion and invalidates queued writes. A fresh local selection takes priority over an incoming frame. Manual copy remains available independently.
+
+Input recovery has two signals. The [patched client](WAYNERGY.md) watches protocol heartbeats even when a socket looks healthy. The Mac watches Deskflow acceptance and reconnect logs. The receiver reports monitor spans without device names and applies protected typing only through an explicitly managed file. A geometry probe does not restart input unless the saved links need to change.
+
+[Source updates](UPDATES.md) run separately from the app. A candidate must pass checks outside the active checkout before a fast-forward. The Mac stages an archive and waits for an explicit apply. Linux replaces user-level files without restarting the input service.
 
 ## Why the Mac is not a receiver
 

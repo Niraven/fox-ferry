@@ -31,6 +31,16 @@ Use `./script/install_mac_gliff.sh --latest` to check for a new release. Review 
 
 The optional Waynergy Mac keymap is kept in `dependencies/waynergy-macos-keymap.patch`. Run `./script/check_waynergy_patch.sh` to check the pinned upstream revision. To try a newer revision, pass the path to a Waynergy checkout and the candidate Git ref. Apply the patch in a disposable checkout, run the upstream Meson tests, and verify Mac keyboard input before updating a working link. [Waynergy upstream](https://github.com/r-c-f/waynergy)
 
+### Cross-device preview checks
+
+On an Apple Silicon Mac and Omarchy, a disposable receiver home on the paired SSH connection received a Mac file. Replaying the same ticket returned the same path and produced one matching file. A Linux file reached a disposable Mac folder, matched its bytes and reported delivered after two acknowledgments. The test used the app’s Swift transfer code and bypassed paste-on-arrival.
+
+Automatic sharing ran over the paired SSH connection using a private Mac pasteboard and a separate Sway session on the Linux host. Text and PNG bytes matched in both directions. The Mac suite also covers TIFF conversion, concealed items, intentional recopies, manual imports and disconnect during conversion. Exercise the daily Hyprland session separately before marking it verified.
+
+The Mac queried the live Linux typing setting and Hyprland geometry over SSH. The saved layout did not need a restart. The patched Waynergy client reconnected to Deskflow with a fresh acceptance. Still to verify on physical hardware are docking changes, a silent session failure, and extended typing in everyday apps. For the recovery thresholds and test harness see [Waynergy recovery](WAYNERGY.md).
+
+For UI checks, use fixture names in the native Mac panels and an isolated GTK session for file and folder drags. Confirm that ordinary crossings work with the shelf closed and that a Linux shelf expires after 30 seconds. The README pairs native captures of those panels with sample status data.
+
 ### Waynergy keyboard checks
 
 In the patched checkout, run `meson setup build`, `meson compile -C build` and `meson test -C build --print-errorlogs`. The `key-events` test uses a mock output device to check duplicate presses, rapid double taps, modifier balance, release on exit, and the optional `tap_letters` setting. These checks send no input to the desktop.

@@ -16,7 +16,7 @@ The first audience is people who work on a Mac and keep a Linux desktop or works
 
 - Give files and links a durable ticket and show **Queued**, **Sending**, **Delivered**, or **Retry**. Keep the ticket across app restarts so a retry can resolve to the original delivery receipt.
 - Remember each device’s preferred receive folder and display it before sending. Give successful receipts an **Open file** or **Show in folder** action. Add drop-to-send and an explicit screenshot send once the queue can show where the item went. [LocalSend receive-history and drag-and-drop changes](https://github.com/localsend/localsend/blob/main/app/assets/CHANGELOG.md)
-- Make automatic clipboard sharing an explicit choice for each paired device. Start with dependable plain text and visible manual paste actions. Validate image and rich-text formats together before enabling them for automatic sharing.
+- Verify opt-in text and PNG sharing after sleep, device switches and interrupted SSH on a regular Hyprland desktop. Test mixed display scaling after physical hotplug. Evaluate rich text separately.
 
 **Acceptance** — Interrupt a transfer, restart the app, and receive one checksum-verified copy in the expected folder. Its receipt opens the correct destination. [Interrupted-transfer request](https://github.com/localsend/localsend/issues/1191)
 

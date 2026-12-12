@@ -18,8 +18,8 @@ A cell becomes verified only when a run is recorded and the setup is named. "It 
 | Actual Size | verified [2] | untested | unsupported by design | verified [2] |
 | Keyboard and pointer input | verified [1][2] | untested [9] | unsupported by design | verified [1] |
 | Reconnect after an interrupted SSH connection | verified [2][7] | untested | untested | verified [2] |
-| Manual clipboard, both directions | verified [4]† | untested [9] | unsupported by design | verified [4]† |
-| Automatic clipboard, per device | untested | untested | unsupported by design | untested |
+| Manual clipboard, both directions | verified [4]† | untested [9] | untested | verified [4]† |
+| Automatic clipboard, per device | untested | untested | untested | verified [12] |
 | Send a file from the Mac | verified [4]† | untested | untested | verified [4]† |
 | Receive a file queued on Linux | verified [6] | untested | untested | verified [6] |
 | Retry an interrupted transfer with the same ticket | verified [6]† | untested | untested | verified [6]† |
@@ -66,7 +66,9 @@ Recovery restarts one unit. `input-reconnect` resolves a running Waynergy unit a
 - [10] [DEVELOPMENT.md, Preview verification](DEVELOPMENT.md#preview-verification) — Developer ID and notarization are pending for a public Mac installer.
 - [11] [DEVELOPMENT.md, Input session recovery](DEVELOPMENT.md#input-session-recovery) — On Omarchy with its `citadel-waynergy.service` and this Apple Silicon Mac, a real half-open Waynergy session (no crossings from 06:42 to 07:01) was cleared by restarting the Linux client; **Reconnect keyboard sharing** and `desktop-link --reconnect-input` were exercised. The automatic path was then triggered by a `failed to accept secure socket` line appended to the Deskflow log, not by a second real failure; the receiver action uses a fake `systemctl` in tests, and the Mac check covers the log tail in temporary files.
 
-† [4] records that the clipboard and file fixtures passed without naming the Linux setup they ran on, so this row cites the run rather than a distro. † under [6] is the Linux-to-Mac direction: the interrupted acknowledgment was a file queued on Linux and received on the Mac. The Mac-to-Linux retry is covered by `script/test_transfer_receipts.py` in the receiver suite, which is a regression test and not a hardware record.
+- [12] [Cross-device preview checks](DEVELOPMENT.md#cross-device-preview-checks) — The Swift sync engine on Apple Silicon exchanged text and PNGs over SSH with an isolated Sway session on the Linux host. This run used a private pasteboard. The same check on a regular Hyprland desktop remains open. File transfers used isolated folders in both directions and a repeated ticket.
+
+† [4] records that the clipboard and file fixtures passed without naming the Linux setup they ran on, so this row cites the run rather than a distro. † under [6] is the Linux-to-Mac direction: the interrupted acknowledgment was a file queued on Linux and received on the Mac. The Mac-to-Linux replay also ran over the paired SSH connection [12].
 
 ## Not in this preview
 

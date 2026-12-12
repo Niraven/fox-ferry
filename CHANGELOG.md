@@ -6,11 +6,18 @@ All notable changes to Fox Ferry are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- The Mac menu and Quick Actions share Files, Link and Clipboard controls. The file picker accepts multiple files and folders. The Linux tray card groups sends, receipts and input controls.
+- Connected Macs adapt crossing ranges after display changes on either machine. A stable, unchanged layout leaves Deskflow running.
+
 - **Open Desktop wakes the Mac only when the picture changes.** The bundled viewer used to poll for new frames every 8 ms, about 125 main-loop wake-ups a second even on a still desktop. It now wakes once per decoded frame. On an M5 MacBook against an idle Omarchy desktop, idle wake-ups dropped from about 670–820 to about 125 per sample, and viewer CPU fell from 5.3% to 4.8% at similar stream traffic.
 - **Handoff Fox is now Fox Ferry.** Existing device pairings, transfer history and receive folders carry over.
 - **One app.** `build_and_run.sh --install` installs `~/Applications/Fox Ferry.app`, replacing the older `Desktop Link.app` and the standalone `Handoff Fox Gliff.app` viewer. The viewer only ships inside Fox Ferry; `install_mac_gliff.sh` now just checks upstream releases and removes the old standalone copy.
 
 ### Added
+
+- Protected typing can be changed from either computer with the patched Waynergy client. The client also reconnects when protocol heartbeats go silent.
+- Linux users can open a temporary edge shelf for Mac transfers on supported Wayland desktops.
+- Optional hourly [source updates](docs/UPDATES.md) test the candidate before updating a clean checkout. The Mac stages a package for manual installation.
 
 - Choose the mouse crossing edge from two device diagrams. The other edge brings the pointer back.
 - Show whether Tailscale, SSH, or mouse and keyboard sharing needs attention.
@@ -20,6 +27,8 @@ All notable changes to Fox Ferry are recorded here. The format follows [Keep a C
 - **Fields nothing read, and an icon generator nothing called.** `PeerReply` decoded `docs` and `gliffInstalled` on every reply and no view used either; `LinuxJob.createdAt` and three `CitadelActivity` flags were decoded and dropped on the floor; `script/DrawDesktopLinkIcon.swift` was a one-off generator that the asset and `sips` pipeline replaced. The four hand checks that need real hardware stay, now listed in `docs/DEVELOPMENT.md` instead of being invisible files in `script/`.
 
 ### Fixed
+
+- Clipboard sharing drops unfinished screenshots on disconnect, skips its own writes and preserves intentional copies of the same text. Linux sends the actual PNG from the copy event.
 
 - The optional Waynergy patch ignores duplicate key presses until release and preserves rapid double taps. Its opt-in `tap_letters` mode prevents delayed releases from repeating A–Z in applications that implement their own key repeat.
 - Dropping files on the Mac menu-bar fox or Edge Drop Shelf keeps the menu closed. Quick Actions no longer floats over other apps, and the compact panels leave older delivery receipts in Transfer inbox.

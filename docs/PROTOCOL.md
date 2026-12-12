@@ -81,6 +81,14 @@ Returns `name` (hostname), `system` (`Linux`), `projects`, `volumes`, `desktopSt
 
 Prepares the viewer for **Open Desktop**. Takes no fields. Returns `title` (the `gliff-server --version` string) and, when `gliff-probe` is installed and reports outputs, `desktopOutput` with the name of the first output that is not Gliff's own virtual display. Fails with a specific message when Hyprland is not running or Gliff is not installed. The Mac uses `desktopOutput` to pick which Linux display to stream.
 
+### `input-typing`
+
+Omit `enabled` to read the setting. Send a JSON boolean to change it. The reply includes `supported` and `enabled`. Only the dedicated, user-owned Waynergy option file is managed. An absent option, linked file or INI override disables this control. Changes serialize on the configuration directory. The receiver replaces the value atomically and calls `systemctl --user try-restart` on the resolved unit. A failed command restores the prior file and returns an error. An unchanged setting makes no service call.
+
+### `input-geometry`
+
+Returns the logical desktop `width` and `height` and four percentages measured from the top, `leftStart`, `leftEnd`, `rightStart` and `rightEnd`. The receiver resolves the Hyprland session through the user service manager when needed. Disabled outputs and mirrors are excluded. Neither monitor names nor session identifiers appear in the reply.
+
 ### `input-reconnect`
 
 Takes no fields and restarts the Linux input client's user systemd unit, which is how a half-open Waynergy TLS session is cleared. Returns `{}`.
@@ -202,7 +210,7 @@ Writes the queued file to stdout as raw bytes. There is no JSON envelope and no 
 
 ### `--queue <kind> [value]`
 
-Queues an item for the Mac from the Linux tray. `kind` is `file` (a path), `link` (a URL), `projects`, or `desktop`. Returns `{"handoffs": [item]}`. At most 12 items wait at once. Files are copied into the outbox at queue time, up to 128 MiB, so the original can move afterwards.
+Queues an item for the Mac from the Linux tray. `kind` is `file` (a path), `link` (a URL), `projects`, or `desktop`. Returns `{"handoffs": [item]}`. At most 12 items wait at once. Files are copied into the outbox at queue time, up to 10 GiB, so the original can move afterwards.
 
 ### `--run-job` and `--watch-job`
 
@@ -218,7 +226,7 @@ Opens a bidirectional stream for automatic clipboard sharing. Both directions ar
 {"kind": "clipboard", "text": "copied text"}
 ```
 
-The receiver emits `ready` once the clipboard watch is armed. Either side may send `clipboard` frames of at most 64 KiB of text. The receiver suppresses echoes of a value it just wrote, for 3 seconds, so a copy does not bounce back. The stream ends after 28 seconds without a frame from the Mac, or when SSH sends `SIGHUP` or `SIGTERM`. Automatic sharing requires a Wayland session with `wl-copy`; on X11 the stream refuses to start and only manual copy is available.
+The receiver emits `ready` once the watch has a baseline. Each connection starts fresh. Text is limited to 64 KiB. A `clipboard-image` frame carries `mime` set to `image/png`, base64 `data` up to 16 MiB decoded and a SHA-256 hex digest in `sha256`. Frames are capped at 24 MiB. Mac TIFF selections convert to PNG before sending. The Wayland watcher suppresses expected echoes of its own writes and preserves the bytes of each captured PNG. The stream ends after 28 seconds without incoming data. Wayland requires wl-clipboard, headless Linux uses the receiver’s stored clipboard, and X11 supports manual text only.
 
 ### `--clipboard-event <marker>`
 
@@ -234,7 +242,7 @@ A helper that `wl-paste --watch` invokes once per selection. It is internal to t
 | Page fetched by `scrape` | 512,000 bytes |
 | Artifact | 2 MiB |
 | Clipboard text | 64 KiB |
-| Transferred file | 128 MiB |
+| Transferred file | 10 GiB |
 | Upload header line | 8,192 bytes |
 | Receiver script the client may install | 131,072 bytes |
 | Filename | 220 bytes |
