@@ -35,11 +35,14 @@ struct PeerRequest: Encodable, Sendable {
     var preset: String?
     var argv: [String]?
     var artifact: String?
+    var enabled: Bool?
 }
 
 struct PeerReply: Decodable, Sendable {
     let version: Int
     let ok: Bool
+    let supported: Bool?
+    let enabled: Bool?
     let name: String?
     let system: String?
     let projects: [LinuxProject]?

@@ -1442,7 +1442,7 @@ def job_id(value):
     return value
 
 
-def atomic_job_file(path, data):
+def atomic_private_file(path, data):
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
         try:
             temporary.write(data)
@@ -1463,7 +1463,7 @@ def job_transaction():
 
 def write_job(directory, job, **changes):
     job.update(changes, updatedAt=time.time())
-    atomic_job_file(directory / "job.json", json.dumps(job).encode())
+    atomic_private_file(directory / "job.json", json.dumps(job).encode())
     # Persist the renamed directory entry as well as the file content.
     descriptor = os.open(directory, os.O_RDONLY)
     try:
@@ -1683,7 +1683,7 @@ def collect_job_output(process, directory, supervisor):
                 else:
                     ended = True
             if length != saved_length and now - last_save >= 0.4:
-                atomic_job_file(directory / "output.log", tail)
+                atomic_private_file(directory / "output.log", tail)
                 last_save, saved_length = now, length
     finally:
         try:
@@ -1697,7 +1697,7 @@ def collect_job_output(process, directory, supervisor):
                 raise
         finally:
             code = process.wait()
-    atomic_job_file(directory / "output.log", tail)
+    atomic_private_file(directory / "output.log", tail)
     return code, length > MAX_OUTPUT, error
 
 
@@ -1734,7 +1734,7 @@ def save_job_artifact(directory, root, name):
             os.close(parent)
         if len(data) > MAX_ARTIFACT:
             raise RequestError("The job artifact is above the 2 MiB transfer limit.")
-        atomic_job_file(directory / "artifact.bin", data)
+        atomic_private_file(directory / "artifact.bin", data)
         return {"artifactName": visible_name, "artifactSha256": sha256(data).hexdigest()}
     except RequestError as error:
         return {"artifactError": str(error)}
@@ -1800,7 +1800,7 @@ def watch_job(identifier, worker_fd, project_fd, supervisor_fd):
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
                 pass_fds=(project_lock.fileno(),),
             ) as process:
-                atomic_job_file(directory / "worker.pid", json.dumps(
+                atomic_private_file(directory / "worker.pid", json.dumps(
                     {"pid": process.pid, "started": process_started_at(process.pid)}).encode())
                 try:
                     code, truncated, error = collect_job_output(process, directory, supervisor)
@@ -2109,11 +2109,11 @@ def valid_input_unit(name):
 
 
 def user_command(arguments, timeout):
-    """Run a user-session command read-only and treat a missing tool as an empty answer."""
-    env = graphical_environment()
-    if not env.get("XDG_RUNTIME_DIR"):
-        env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+    """Treat a failed environment lookup or missing session tool as an empty answer."""
     try:
+        env = graphical_environment()
+        if not env.get("XDG_RUNTIME_DIR"):
+            env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
         return subprocess.run(
             arguments, capture_output=True, text=True, timeout=timeout,
             env=env, check=False,
@@ -2195,6 +2195,56 @@ def input_health():
             pid = int(value)
     return {"unit": unit, "active": active, "mainPID": pid,
             "socket": input_socket(pid), "waynergy": waynergy_running()}
+
+
+def managed_typing_option(path):
+    """The dedicated option file opts a patched client in to remote changes."""
+    try:
+        info = path.lstat()
+        if not S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > 16:
+            return None
+        # Waynergy gives INI values precedence over the individual option file.
+        configs = [path.parent / "config.ini", *(path.parent / "config.ini.d").glob("*.ini")]
+        for config in configs:
+            if config.exists() and (not config.is_file() or config.stat().st_size > 262144 or
+                                    re.search(rb"(?im)^\s*tap_letters\s*=", config.read_bytes())):
+                return None
+        data = path.read_bytes()
+        return data if data.strip() in (b"true", b"false") else None
+    except OSError:
+        return None
+
+
+def input_typing(payload):
+    writing = "enabled" in payload
+    if writing and type(payload["enabled"]) is not bool:
+        raise RequestError("Choose whether to protect typing.")
+    folder = CONFIG.parent.parent / "waynergy"
+    if folder.is_dir() and not folder.is_symlink():
+        # Lock the stable directory, as the option itself is replaced atomically.
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX if writing else fcntl.LOCK_SH)
+            path = folder / "tap_letters"
+            original = managed_typing_option(path)
+            if original is not None:
+                enabled = original.strip() == b"true"
+                if writing and enabled != payload["enabled"]:
+                    unit = input_unit()
+                    if not valid_input_unit(unit):
+                        raise RequestError("Check the Linux input service name.")
+                    enabled = payload["enabled"]
+                    atomic_private_file(path, b"true\n" if enabled else b"false\n")
+                    result = user_command(("systemctl", "--user", "try-restart", "--", unit), timeout=15)
+                    if result is None or result.returncode:
+                        atomic_private_file(path, original)
+                        raise RequestError("Could not apply the typing setting. Check keyboard sharing.")
+                return {"supported": True, "enabled": enabled}
+        finally:
+            os.close(fd)
+    if writing:
+        raise RequestError("Set up protected typing with the patched Waynergy client on Linux.")
+    return {"supported": False, "enabled": False}
 
 
 def reconnect_input():
@@ -2296,6 +2346,8 @@ def request(payload):
         return reply
     if action == "input-geometry":
         return input_geometry()
+    if action == "input-typing":
+        return input_typing(payload)
     if action == "input-health":
         return input_health()
     if action == "input-reconnect":
