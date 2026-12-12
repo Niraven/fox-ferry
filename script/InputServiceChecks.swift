@@ -90,6 +90,26 @@ struct InputServiceChecks {
         precondition(!fence.allow(now: 205))
         precondition(fence.allow(now: 210))
 
+        // First connection, then bounded periodic Linux probes. A noisy Mac
+        // display settles after 400 ms, with a hard two-second burst limit.
+        var checks = InputAlignmentSchedule()
+        precondition(!checks.begin(now: 0, connected: false, busy: false))
+        precondition(checks.begin(now: 1, connected: true, busy: false))
+        precondition(!checks.begin(now: 12, connected: true, busy: false))
+        precondition(checks.begin(now: 13, connected: true, busy: false))
+        _ = checks.displayChanged(now: 14)
+        _ = checks.displayChanged(now: 14.3)
+        precondition(checks.isSettling(now: 14.5))
+        precondition(!checks.isSettling(now: 14.8))
+        precondition(!checks.begin(now: 14.5, connected: true, busy: false))
+        precondition(checks.begin(now: 14.8, connected: true, busy: false))
+        for i in 0...19 { _ = checks.displayChanged(now: 15 + Double(i) / 10) }
+        precondition(!checks.begin(now: 16.99, connected: true, busy: false))
+        precondition(!checks.begin(now: 17, connected: true, busy: true))
+        precondition(checks.begin(now: 17, connected: true, busy: false))
+        precondition(!checks.begin(now: 18, connected: false, busy: false))
+        precondition(checks.begin(now: 19, connected: true, busy: false))
+
         let config = """
         section: links
           linux:
@@ -156,24 +176,26 @@ struct InputServiceChecks {
         precondition(try! InputLayout(text: ranged.replacingOccurrences(of: "left(0,74)", with: "left(0,100)"), mac: "studio").edge == .right)
 
         let geometry = InputGeometry(leftStart: 0, leftEnd: 74, rightStart: 12, rightEnd: 90, width: 3200, height: 1080)
-        let rightFacing = geometry!.linuxSpan(facing: .right)
-        let leftFacing = geometry!.linuxSpan(facing: .left)
+        let rightFacing = geometry!.span(on: .left)
+        let leftFacing = geometry!.span(on: .right)
         precondition(rightFacing.start == 0 && rightFacing.end == 74)
         precondition(leftFacing.start == 12 && leftFacing.end == 90)
         precondition(InputGeometry(leftStart: 0, leftEnd: 100, rightStart: 0, rightEnd: 100, width: 1920, height: 1080) != nil)
         precondition(InputGeometry(leftStart: 74, leftEnd: 74, rightStart: 0, rightEnd: 100, width: 1, height: 1) == nil)
         precondition(InputGeometry(leftStart: 0, leftEnd: 101, rightStart: 0, rightEnd: 100, width: 1, height: 1) == nil)
-        let partial = layout.rewritingLinks(.right, geometry: geometry!)
+        precondition(InputGeometry(leftStart: 0, leftEnd: 100, rightStart: 0, rightEnd: 100, width: 0, height: 1) == nil)
+        let single = InputGeometry(macFrames: [CGRect(x: 0, y: 0, width: 1440, height: 900)])!
+        let partial = layout.rewritingLinks(.right, mac: single, linux: geometry!)
         precondition(partial.contains("    left(0,74) = studio"))
-        precondition(partial.contains("    right = linux # Use the current layout"))
+        precondition(partial.contains("    right = linux(0,74) # Use the current layout"))
         precondition(!partial.contains("right("))
         precondition(partial.contains("switchDelay = 100"))
-        let facingRight = layout.rewritingLinks(.left, geometry: geometry!)
+        let facingRight = layout.rewritingLinks(.left, mac: single, linux: geometry!)
         precondition(facingRight.contains("    right(12,90) = studio"))
-        precondition(facingRight.contains("    left = linux # Use the current layout"))
+        precondition(facingRight.contains("    left = linux(12,90) # Use the current layout"))
         precondition(!facingRight.contains("left("))
         let full = InputGeometry(leftStart: 0, leftEnd: 100, rightStart: 0, rightEnd: 100, width: 3200, height: 1080)!
-        let wholeEdge = layout.rewritingLinks(.right, geometry: full)
+        let wholeEdge = layout.rewritingLinks(.right, mac: single, linux: full)
         precondition(wholeEdge.contains("    left = studio"))
         precondition(!wholeEdge.contains("left("))
         precondition(!wholeEdge.contains("right("))
@@ -185,9 +207,34 @@ struct InputServiceChecks {
             right(5,40) = linux
         end
         """
-        let cleared = try! InputLayout(text: macPartial, mac: "studio").rewritingLinks(.right, geometry: full)
+        let cleared = try! InputLayout(text: macPartial, mac: "studio").rewritingLinks(.right, mac: single, linux: full)
         precondition(cleared.contains("right = linux"))
         precondition(!cleared.contains("("))
+
+        // AppKit measures from the bottom. The shorter right screen is bottom aligned,
+        // 200 points below the top of the combined desktop.
+        let docked = InputGeometry(macFrames: [
+            CGRect(x: 0, y: 0, width: 1280, height: 800),
+            CGRect(x: -1600, y: 0, width: 1600, height: 1000),
+        ])!
+        let mixed = layout.rewritingLinks(.right, mac: docked, linux: geometry!)
+        precondition(mixed.contains("right(20,100) = linux(0,74) # Use the current layout"))
+        precondition(mixed.contains("left(0,74) = studio(20,100)"))
+        let mixedLayout = try! InputLayout(text: mixed, mac: "studio")
+        precondition(mixedLayout.rewritingLinks(.right, mac: docked, linux: geometry!) == mixed)
+        precondition(mixedLayout.rewritingLinks(.left, mac: docked, linux: geometry!) == facingRight)
+        precondition(mixedLayout.rewritingLinks(.right, mac: single, linux: full) == config)
+        precondition((try? InputLayout(text: mixed.replacingOccurrences(of: "linux(0,74)", with: "linux(0,101)"),
+                                       mac: "studio")) == nil)
+        precondition(InputGeometry(macFrames: []) == nil)
+        precondition(InputGeometry(macFrames: [.zero]) == nil)
+        let stacked = InputGeometry(macFrames: [
+            CGRect(x: 0, y: -1000, width: 1000, height: 2000),
+            CGRect(x: -1000, y: -1000, width: 1000, height: 600),
+            CGRect(x: -1000, y: 0, width: 1000, height: 500),
+            CGRect(x: -1000, y: 500, width: 1000, height: 500),
+        ])!
+        precondition(stacked.leftStart == 0 && stacked.leftEnd == 50)
 
         let withoutRelative = layout.disablingRelativeMouseMoves()
         precondition(withoutRelative.components(separatedBy: "section: options").count == 2)
@@ -212,7 +259,7 @@ struct InputServiceChecks {
 
         let aligned = try! InputLayout(text: partial, mac: "studio").disablingRelativeMouseMoves()
         let alignedAgain = try! InputLayout(text: aligned, mac: "studio")
-        let realigned = try! InputLayout(text: alignedAgain.rewritingLinks(.right, geometry: geometry!), mac: "studio")
+        let realigned = try! InputLayout(text: alignedAgain.rewritingLinks(.right, mac: single, linux: geometry!), mac: "studio")
             .disablingRelativeMouseMoves()
         precondition(realigned == aligned)
 

@@ -179,46 +179,36 @@ enum InputService {
         try layoutFile().layout
     }
 
-    static func setLayout(_ edge: InputEdge, on address: String?) throws -> InputLayout {
+    static func setLayout(_ edge: InputEdge, on address: String?, mac: InputGeometry?) throws
+        -> (layout: InputLayout, restartedServer: Bool) {
+        let linux = address.flatMap { inputGeometry(on: $0) }
         let file = try layoutFile()
-        let updated = try configuredText(edge, file: file, address: address)
-        return try commit(updated, file: file).layout
+        let linked: String
+        if let mac, let linux {
+            linked = file.layout.rewritingLinks(edge, mac: mac, linux: linux)
+        } else {
+            // A missing geometry reply must not wipe a hand-written range.
+            linked = file.layout.setting(edge)
+        }
+        return try commit(linked, file: file)
     }
 
-    /// Fetch Linux edge spans and rewrite the saved links. Restarts Deskflow only when the file bytes change.
-    static func realign(on address: String) -> (layout: InputLayout?, restartedServer: Bool) {
-        guard let file = try? layoutFile() else { return (nil, false) }
-        guard let updated = try? configuredText(file.layout.edge, file: file, address: address) else {
-            return (file.layout, false)
-        }
-        if updated == file.text { return (file.layout, false) }
-        do {
-            return try commit(updated, file: file)
-        } catch InputLayout.LayoutError.reloadFailed {
-            return (nil, true)
-        } catch {
-            return (file.layout, false)
-        }
+    /// Read the selected direction after the network round trip. An unchanged
+    /// link file needs no restart; both endpoints already track desktop size.
+    static func realign(mac: InputGeometry, linux: InputGeometry) throws
+        -> (layout: InputLayout, restartedServer: Bool) {
+        let file = try layoutFile()
+        let linked = file.layout.rewritingLinks(file.layout.edge, mac: mac, linux: linux)
+        guard linked != file.text else { return (file.layout, false) }
+        return try commit(linked, file: file)
     }
 
     static func kickstartServer() -> Bool {
         run("/bin/launchctl", ["kickstart", "-k", "\(domain)/\(server)"]).code == 0
     }
 
-    private static func configuredText(_ edge: InputEdge, file: LayoutFile, address: String?) throws -> String {
-        let linked: String
-        if let address, let geometry = inputGeometry(on: address) {
-            linked = file.layout.rewritingLinks(edge, geometry: geometry)
-        } else {
-            // A missing geometry reply must not wipe a hand-written range.
-            linked = file.layout.setting(edge)
-        }
-        // Relative deltas drift even when the Linux span is unknown.
-        return try InputLayout(text: linked, mac: file.mac).disablingRelativeMouseMoves()
-    }
-
-    private static func inputGeometry(on address: String) -> InputGeometry? {
-        guard let reply = try? PeerClient.request(PeerRequest(action: "input-geometry"), on: address),
+    static func inputGeometry(on address: String) -> InputGeometry? {
+        guard let reply = try? PeerClient.request(PeerRequest(action: "input-geometry"), on: address), reply.ok,
               let leftStart = reply.leftStart, let leftEnd = reply.leftEnd,
               let rightStart = reply.rightStart, let rightEnd = reply.rightEnd,
               let width = reply.width, let height = reply.height else { return nil }
@@ -226,7 +216,8 @@ enum InputService {
                              width: width, height: height)
     }
 
-    private static func commit(_ updated: String, file: LayoutFile) throws -> (layout: InputLayout, restartedServer: Bool) {
+    private static func commit(_ linked: String, file: LayoutFile) throws -> (layout: InputLayout, restartedServer: Bool) {
+        let updated = try InputLayout(text: linked, mac: file.mac).disablingRelativeMouseMoves()
         guard updated != file.text else { return (file.layout, false) }
         let next = try InputLayout(text: updated, mac: file.mac)
         let pidBefore = pid(of: server)

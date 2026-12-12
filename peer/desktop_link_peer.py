@@ -2051,6 +2051,8 @@ def logical_monitor_frame(monitor):
     """Logical pixels. hyprctl width and height are physical; x and y are already logical."""
     if not isinstance(monitor, dict):
         raise RequestError("Hyprland monitor layout is unavailable.")
+    if monitor.get("disabled") or monitor.get("mirrorOf") not in (None, "", "none"):
+        return None
     try:
         width = _layout_number(monitor["width"])
         height = _layout_number(monitor["height"])
@@ -2058,36 +2060,47 @@ def logical_monitor_frame(monitor):
         y = _layout_number(monitor["y"])
     except KeyError as error:
         raise RequestError("Hyprland monitor layout is unavailable.") from error
-    scale = monitor.get("scale", 1)
-    if isinstance(scale, bool) or not isinstance(scale, (int, float)):
+    transform = monitor.get("transform", 0)
+    if type(transform) is not int or transform not in range(8):
         raise RequestError("Hyprland monitor layout is unavailable.")
+    if transform % 2:
+        width, height = height, width
+    scale = _layout_number(monitor.get("scale", 1))
     if scale <= 0:
         scale = 1
-    return (
-        int(round(x)),
-        int(round(y)),
-        int(round(width / scale)),
-        int(round(height / scale)),
-    )
+    try:
+        w, h = round(width / scale), round(height / scale)
+        if w <= 0 or h <= 0:
+            raise RequestError("Hyprland monitor layout is unavailable.")
+        return round(x), round(y), w, h
+    except (OverflowError, ValueError) as error:
+        raise RequestError("Hyprland monitor layout is unavailable.") from error
 
 
 def vertical_span(ranges, origin, length):
-    """Integers 0...100 of the box height covered by the union of vertical ranges."""
+    """One link per side. Use the longest continuous run, rounded inward."""
     if not ranges or length <= 0:
-        return 0, 100
-    top = min(start for start, _end in ranges)
-    bottom = max(end for _start, end in ranges)
-    start = max(0, min(100, (top - origin) * 100 // length))
-    end = max(0, min(100, (bottom - origin) * 100 // length))
+        raise RequestError("Hyprland monitor layout is unavailable.")
+    runs = []
+    for top, bottom in sorted(ranges):
+        if runs and top <= runs[-1][1]:
+            runs[-1] = (runs[-1][0], max(bottom, runs[-1][1]))
+        else:
+            runs.append((top, bottom))
+    top, bottom = max(runs, key=lambda run: run[1] - run[0])
+    start = ((top - origin) * 100 + length - 1) // length
+    end = (bottom - origin) * 100 // length
     if end <= start:
-        return 0, 100
+        raise RequestError("Hyprland monitor layout is unavailable.")
     return start, end
 
 
 def geometry_from_monitors(monitors):
     if not isinstance(monitors, list) or not monitors:
         raise RequestError("Hyprland monitor layout is unavailable.")
-    frames = [logical_monitor_frame(monitor) for monitor in monitors]
+    frames = [frame for monitor in monitors if (frame := logical_monitor_frame(monitor)) is not None]
+    if not frames:
+        raise RequestError("Hyprland monitor layout is unavailable.")
     min_x = min(frame[0] for frame in frames)
     min_y = min(frame[1] for frame in frames)
     max_x = max(frame[0] + frame[2] for frame in frames)
@@ -2274,7 +2287,7 @@ def input_geometry():
     try:
         completed = subprocess.run(
             [hyprctl, "monitors", "-j"],
-            capture_output=True, text=True, timeout=4, check=False, env=env,
+            capture_output=True, text=True, timeout=4, check=True, env=env,
         )
         monitors = json.loads(completed.stdout)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError, UnicodeError) as error:

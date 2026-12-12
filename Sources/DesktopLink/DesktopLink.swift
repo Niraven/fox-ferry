@@ -27,8 +27,9 @@ final class LinkModel: ObservableObject {
     private var nextInputCheck: TimeInterval = 0
     private var nextInputRecovery: TimeInterval = 0
     private var displayRealignTask: Task<Void, Never>?
-    private var ignoringDisplayChanges = false
-    private var displayChangePending = false
+    private var alignmentSchedule = InputAlignmentSchedule()
+    private var geometryProbe: Task<Void, Never>?
+    private var lastGeometryAttempt: (mac: InputGeometry, linux: InputGeometry)?
 
     func refresh() async {
         guard !updating else { return }
@@ -130,6 +131,8 @@ final class LinkModel: ObservableObject {
     }
 
     func didWake() {
+        geometryProbe?.cancel()
+        alignmentSchedule = InputAlignmentSchedule()
         recovery.requestRestart()
         nextInputCheck = 0
         nextInputRecovery = 0
@@ -155,13 +158,19 @@ final class LinkModel: ObservableObject {
         updating = true
         savingLayout = true
         layoutFeedback = "Applying mouse layout…"
+        geometryProbe?.cancel()
+        lastGeometryAttempt = nil
+        let mac = InputGeometry(macFrames: NSScreen.screens.map(\.frame))
         do {
-            layout = try await Task.detached(priority: .userInitiated) {
-                try InputService.setLayout(edge, on: address)
+            let result = try await Task.detached(priority: .userInitiated) {
+                try InputService.setLayout(edge, on: address, mac: mac)
             }.value
+            layout = result.layout
             layoutFeedback = nil
-            recovery = InputRecovery()
-            kickstartFence.record()
+            if result.restartedServer {
+                recovery = InputRecovery()
+                kickstartFence.record()
+            }
         } catch {
             layoutFeedback = (error as? InputLayout.LayoutError)?.localizedDescription
                 ?? "Couldn’t read or save the mouse layout."
@@ -171,66 +180,89 @@ final class LinkModel: ObservableObject {
         await refresh()
     }
 
-    /// Display bursts settle for 0.4s, then the links file is realigned. Kickstart once so a newly
-    /// connected display is measured, and ignore the echo so Deskflow is not restarted in a loop.
     func displayParametersChanged() {
-        guard inputPeerAddress != nil else { return }
-        if ignoringDisplayChanges {
-            displayChangePending = true
+        guard inputPeerAddress != nil, status?.usable == true else { return }
+        let delay = alignmentSchedule.displayChanged(now: ProcessInfo.processInfo.systemUptime)
+        displayRealignTask?.cancel()
+        if delay == 0 {
+            checkGeometry()
             return
         }
-        displayRealignTask?.cancel()
         displayRealignTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled, let self else { return }
-            await self.realignAfterDisplayChange(kickstart: true)
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.checkGeometry()
         }
     }
 
-    private func realignAfterDisplayChange(kickstart: Bool) async {
+    private var layoutBusy: Bool {
+        updating || savingLayout || readingLayout || kickstartFence.isQuiet()
+    }
+
+    /// Only one read-only probe may be in flight. Keep pause and direction
+    /// controls responsive while waiting for Linux, even on a slow connection.
+    private func checkGeometry() {
         guard let address = inputPeerAddress else { return }
-        while savingLayout || readingLayout || updating {
-            try? await Task.sleep(for: .milliseconds(400))
-            if Task.isCancelled {
-                ignoringDisplayChanges = false
-                return
+        let connected = status?.usable == true
+        if !connected {
+            geometryProbe?.cancel()
+            lastGeometryAttempt = nil
+        }
+        let busy = layoutBusy || geometryProbe != nil
+        guard alignmentSchedule.begin(now: ProcessInfo.processInfo.systemUptime,
+                                      connected: connected, busy: busy) else { return }
+        geometryProbe = Task { [weak self] in
+            guard let self else { return }
+            defer { self.geometryProbe = nil }
+            func sample() async -> InputGeometry? {
+                await Task.detached(priority: .utility) { InputService.inputGeometry(on: address) }.value
             }
+            guard let linux = await sample(), !Task.isCancelled else { return }
+            if linux != lastGeometryAttempt?.linux {
+                // A dock can briefly report an intermediate, valid monitor set.
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled, await sample() == linux else { return }
+            }
+            guard !Task.isCancelled, status?.usable == true, !layoutBusy,
+                  !alignmentSchedule.isSettling(now: ProcessInfo.processInfo.systemUptime),
+                  let mac = InputGeometry(macFrames: NSScreen.screens.map(\.frame)),
+                  mac != lastGeometryAttempt?.mac || linux != lastGeometryAttempt?.linux else { return }
+            await applyGeometry(mac: mac, linux: linux)
         }
-        ignoringDisplayChanges = true
-        displayChangePending = false
+    }
+
+    private func applyGeometry(mac: InputGeometry, linux: InputGeometry) async {
+        updating = true
         savingLayout = true
-        let result = await Task.detached(priority: .utility) {
-            InputService.realign(on: address)
-        }.value
-        if let layout = result.layout {
-            self.layout = layout
-            self.layoutFeedback = nil
+        defer {
+            savingLayout = false
+            updating = false
         }
-        if result.restartedServer {
-            // commit reloaded Deskflow; hold the fence so recovery cannot stack another one.
+        do {
+            let result = try await Task.detached(priority: .utility) {
+                try InputService.realign(mac: mac, linux: linux)
+            }.value
+            lastGeometryAttempt = (mac, linux)
+            layout = result.layout
+            layoutFeedback = nil
+            if result.restartedServer {
+                recovery = InputRecovery()
+                kickstartFence.record()
+            }
+        } catch InputLayout.LayoutError.reloadFailed {
+            // The previous file was restored. Don't retry a rejected layout on every poll.
+            lastGeometryAttempt = (mac, linux)
             kickstartFence.record()
-        } else if kickstart {
-            _ = await kickstartFallback()
-        }
-        savingLayout = false
-        try? await Task.sleep(for: .seconds(1))
-        if Task.isCancelled {
-            ignoringDisplayChanges = false
-            displayChangePending = false
-            return
-        }
-        let pending = displayChangePending
-        displayChangePending = false
-        if pending, kickstart {
-            await realignAfterDisplayChange(kickstart: false)
-        } else {
-            ignoringDisplayChanges = false
+            layoutFeedback = InputLayout.LayoutError.reloadFailed.localizedDescription
+        } catch {
+            layoutFeedback = "Couldn’t read or save the mouse layout."
         }
     }
 
     private func update(pause: Bool? = nil) async {
         updating = true
         if let pause {
+            geometryProbe?.cancel()
             recovery = InputRecovery()
             message = await Task.detached(priority: .userInitiated) {
                 pause ? InputService.pause() : InputService.resume()
@@ -287,6 +319,7 @@ final class LinkModel: ObservableObject {
         }
         updateDiagnostic(for: next)
         updating = false
+        checkGeometry()
     }
 
     private func updateDiagnostic(for status: InputStatus) {

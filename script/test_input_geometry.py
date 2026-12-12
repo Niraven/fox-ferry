@@ -92,6 +92,21 @@ class InputGeometryTests(unittest.TestCase):
         })
         self.assertNotIn("only", json.dumps(reply))
 
+    def test_dock_and_undock_with_rotated_output_and_negative_origin(self):
+        laptop = {"width": 1600, "height": 1000, "x": 0, "y": 0, "mirrorOf": "none"}
+        portrait = {"width": 2560, "height": 1440, "scale": 2, "transform": 1,
+                    "x": -720, "y": -280}
+        self.install_hyprctl(json.dumps([laptop, portrait, dict(laptop, x=1600, mirrorOf="0")]))
+        self.assertEqual(self.geometry(self.request()), {
+            "width": 2320, "height": 1280, "leftStart": 0, "leftEnd": 100,
+            "rightStart": 22, "rightEnd": 100,
+        })
+        self.install_hyprctl(json.dumps([laptop, dict(portrait, disabled=True)]))
+        self.assertEqual(self.geometry(self.request()), {
+            "width": 1600, "height": 1000, "leftStart": 0, "leftEnd": 100,
+            "rightStart": 0, "rightEnd": 100,
+        })
+
     def test_non_positive_scale_counts_as_one(self):
         for scale in (0, -2):
             with self.subTest(scale=scale):
@@ -102,6 +117,27 @@ class InputGeometryTests(unittest.TestCase):
                 self.assertEqual(reply["width"], 800)
                 self.assertEqual(reply["height"], 600)
                 self.assertEqual((reply["leftStart"], reply["leftEnd"]), (0, 100))
+
+    def test_only_largest_contiguous_edge_is_used_across_a_gap(self):
+        self.install_hyprctl(json.dumps([
+            {"x": 0, "y": 1400, "width": 1000, "height": 600},
+            {"x": 0, "y": 0, "width": 1000, "height": 500},
+            {"x": 0, "y": 500, "width": 1000, "height": 500},
+            {"x": 1000, "y": 0, "width": 1000, "height": 2000},
+        ]))
+        self.assertEqual(self.geometry(self.request()), {
+            "width": 2000, "height": 2000, "leftStart": 0, "leftEnd": 50,
+            "rightStart": 0, "rightEnd": 100,
+        })
+
+    def test_invalid_hotplug_samples_never_claim_the_whole_edge(self):
+        panel = {"x": 0, "y": 0, "width": 1000, "height": 1000}
+        for monitors in ([], [dict(panel, disabled=True)], [dict(panel, width=0)],
+                         [dict(panel, scale=float("nan"))], [dict(panel, transform=8)],
+                         [panel, dict(panel, x=1000, height=1)]):
+            with self.subTest(monitors=monitors):
+                self.install_hyprctl(json.dumps(monitors))
+                self.assertEqual(self.request().get("error"), LAYOUT_ERROR)
 
     def test_missing_hyprctl_is_a_request_error(self):
         reply = self.request()

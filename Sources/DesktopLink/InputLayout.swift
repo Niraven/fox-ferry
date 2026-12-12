@@ -6,9 +6,8 @@ enum InputEdge: String, CaseIterable, Sendable {
     var opposite: Self { self == .left ? .right : .left }
 }
 
-/// Percentages returned by the Linux `input-geometry` action. Each pair is inclusive,
-/// `end` is greater than `start`, and `0...100` is the whole edge. `width` and `height`
-/// are the bounding box in pixels.
+/// Deskflow percentages run from the top of the virtual desktop to the bottom.
+/// The receiver reports Linux bounds in logical pixels. AppKit uses points.
 struct InputGeometry: Equatable, Sendable {
     let leftStart: Int
     let leftEnd: Int
@@ -18,7 +17,7 @@ struct InputGeometry: Equatable, Sendable {
     let height: Int
 
     init?(leftStart: Int, leftEnd: Int, rightStart: Int, rightEnd: Int, width: Int, height: Int) {
-        guard Self.span(leftStart, leftEnd), Self.span(rightStart, rightEnd) else { return nil }
+        guard width > 0, height > 0, Self.span(leftStart, leftEnd), Self.span(rightStart, rightEnd) else { return nil }
         self.leftStart = leftStart
         self.leftEnd = leftEnd
         self.rightStart = rightStart
@@ -27,13 +26,76 @@ struct InputGeometry: Equatable, Sendable {
         self.height = height
     }
 
-    /// The Linux edge that faces the Mac. Mac on the right faces Linux's left edge.
-    func linuxSpan(facing macEdge: InputEdge) -> (start: Int, end: Int) {
-        macEdge == .right ? (leftStart, leftEnd) : (rightStart, rightEnd)
+    init?(macFrames frames: [CGRect]) {
+        guard !frames.isEmpty, frames.allSatisfy({
+            !$0.isEmpty && $0.minX.isFinite && $0.minY.isFinite && $0.maxX.isFinite && $0.maxY.isFinite
+        }) else { return nil }
+        let bounds = frames.reduce(CGRect.null) { $0.union($1) }
+        guard let width = Int(exactly: bounds.width.rounded()),
+              let height = Int(exactly: bounds.height.rounded()) else { return nil }
+
+        // AppKit's Y axis points up. Merge touching outer edges, keeping the longest
+        // continuous run so the single link cannot land in a gap between displays.
+        func edgeSpan(_ edge: InputEdge) -> (Int, Int) {
+            let touching = frames.filter {
+                edge == .left ? $0.minX == bounds.minX : $0.maxX == bounds.maxX
+            }.sorted { $0.maxY > $1.maxY }
+            var runs: [ClosedRange<CGFloat>] = []
+            for frame in touching {
+                let top = bounds.maxY - frame.maxY
+                let bottom = bounds.maxY - frame.minY
+                if let last = runs.last, top <= last.upperBound {
+                    runs[runs.count - 1] = last.lowerBound...max(last.upperBound, bottom)
+                } else {
+                    runs.append(top...bottom)
+                }
+            }
+            guard let run = runs.max(by: { $0.upperBound - $0.lowerBound < $1.upperBound - $1.lowerBound })
+            else { return (0, 0) }
+            return (Int((run.lowerBound * 100 / bounds.height).rounded(.up)),
+                    Int((run.upperBound * 100 / bounds.height).rounded(.down)))
+        }
+        let left = edgeSpan(.left)
+        let right = edgeSpan(.right)
+        self.init(leftStart: left.0, leftEnd: left.1, rightStart: right.0, rightEnd: right.1,
+                  width: width, height: height)
+    }
+
+    func span(on edge: InputEdge) -> (start: Int, end: Int) {
+        edge == .left ? (leftStart, leftEnd) : (rightStart, rightEnd)
     }
 
     private static func span(_ start: Int, _ end: Int) -> Bool {
         (0...100).contains(start) && (0...100).contains(end) && end > start
+    }
+}
+
+/// The existing status refresh drives Linux polling. A Mac notification can
+/// bring the next check forward, but a burst can only defer it for two seconds.
+struct InputAlignmentSchedule {
+    private var nextCheck: TimeInterval = 0
+    private var burstStart: TimeInterval?
+
+    mutating func displayChanged(now: TimeInterval) -> TimeInterval {
+        let start = burstStart ?? now
+        burstStart = start
+        nextCheck = min(start + 2, now + 0.4)
+        return max(0, nextCheck - now)
+    }
+
+    func isSettling(now: TimeInterval) -> Bool {
+        burstStart != nil && now < nextCheck
+    }
+
+    mutating func begin(now: TimeInterval, connected: Bool, busy: Bool) -> Bool {
+        guard connected else {
+            self = Self()
+            return false
+        }
+        guard !busy, now >= nextCheck else { return false }
+        nextCheck = now + 12
+        burstStart = nil
+        return true
     }
 }
 
@@ -82,13 +144,13 @@ struct InputLayout: Sendable {
         return next.joined(separator: newline)
     }
 
-    /// Rewrite only the two link directions. The Mac side of the shared edge is the whole
-    /// edge; the Linux side uses the span of the edge that faces the Mac.
-    func rewritingLinks(_ edge: InputEdge, geometry: InputGeometry) -> String {
-        let span = geometry.linuxSpan(facing: edge)
+    /// Deskflow's left-hand range controls departure, the right-hand range controls arrival.
+    func rewritingLinks(_ edge: InputEdge, mac: InputGeometry, linux: InputGeometry) -> String {
+        let local = mac.span(on: edge)
+        let remote = linux.span(on: edge.opposite)
         var next = lines
-        replacingLink(at: macLink, with: edge.rawValue, in: &next)
-        replacingLink(at: linuxLink, with: Self.linkToken(edge.opposite, span.start, span.end), in: &next)
+        replacingLink(at: macLink, edge: edge, from: local, to: remote, in: &next)
+        replacingLink(at: linuxLink, edge: edge.opposite, from: remote, to: local, in: &next)
         return next.joined(separator: newline)
     }
 
@@ -127,31 +189,19 @@ struct InputLayout: Sendable {
     }
 
     private static func endpoint(_ line: String) -> (edge: InputEdge, value: String)? {
-        guard let assignment = assignment(line), let link = linkEndpoint(assignment.key) else { return nil }
-        return (link.edge, assignment.value)
+        guard let assignment = assignment(line), let direction = rangedName(assignment.key),
+              let edge = InputEdge(rawValue: direction), let target = rangedName(assignment.value) else { return nil }
+        return (edge, target)
     }
 
-    /// `left`, `right`, `left(0,74)`, or `right(12,90)`. A bare side is the whole edge.
-    private static func linkEndpoint(_ key: String) -> (edge: InputEdge, start: Int, end: Int)? {
-        let name: Substring
-        let start: Int
-        let end: Int
-        if let open = key.firstIndex(of: "(") {
-            guard key.hasSuffix(")"), open > key.startIndex else { return nil }
-            let body = key[key.index(after: open)..<key.index(before: key.endIndex)]
-            let parts = body.split(separator: ",", omittingEmptySubsequences: false)
-            guard parts.count == 2, let parsedStart = percent(parts[0]), let parsedEnd = percent(parts[1]),
-                  parsedEnd > parsedStart else { return nil }
-            name = key[..<open]
-            start = parsedStart
-            end = parsedEnd
-        } else {
-            name = Substring(key)
-            start = 0
-            end = 100
-        }
-        guard let edge = InputEdge(rawValue: String(name)) else { return nil }
-        return (edge, start, end)
+    /// Both a direction and a destination may end with a percentage range.
+    private static func rangedName(_ token: String) -> String? {
+        guard let open = token.firstIndex(of: "(") else { return token }
+        guard token.hasSuffix(")"), open > token.startIndex else { return nil }
+        let body = token[token.index(after: open)..<token.index(before: token.endIndex)]
+        let parts = body.split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 2, let start = percent(parts[0]), let end = percent(parts[1]), end > start else { return nil }
+        return String(token[..<open])
     }
 
     private static func percent(_ text: Substring) -> Int? {
@@ -160,14 +210,19 @@ struct InputLayout: Sendable {
         return value
     }
 
-    private static func linkToken(_ edge: InputEdge, _ start: Int, _ end: Int) -> String {
-        start == 0 && end == 100 ? edge.rawValue : "\(edge.rawValue)(\(start),\(end))"
-    }
-
-    private func replacingLink(at index: Int, with token: String, in lines: inout [String]) {
-        let pattern = #"\b(?:left|right)(?:\([0-9]+,[0-9]+\))?(?=\s*=)"#
-        guard let range = lines[index].range(of: pattern, options: .regularExpression) else { return }
-        lines[index].replaceSubrange(range, with: token)
+    private func replacingLink(at index: Int, edge: InputEdge, from: (Int, Int), to: (Int, Int), in lines: inout [String]) {
+        func suffix(_ span: (Int, Int)) -> String {
+            span == (0, 100) ? "" : "(\(span.0),\(span.1))"
+        }
+        var line = lines[index]
+        guard let link = Self.assignment(Self.directive(line)), let name = Self.rangedName(link.value),
+              let equal = line.firstIndex(of: "="),
+              let destination = line.range(of: link.value, range: equal..<line.endIndex) else { return }
+        line.replaceSubrange(destination, with: name + suffix(to))
+        if let source = line.range(of: link.key) {
+            line.replaceSubrange(source, with: edge.rawValue + suffix(from))
+        }
+        lines[index] = line
     }
 
     private static func sectionIndent(_ lines: [String], _ range: Range<Int>) -> String {
