@@ -21,6 +21,8 @@ All notable changes to Fox Ferry are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- Dropping files on the Mac menu-bar fox or Edge Drop Shelf keeps the menu closed. Quick Actions no longer floats over other apps, and the compact panels leave older delivery receipts in Transfer inbox.
+- The Omarchy shortcut installer gives Waynergy a longer delay before a held key repeats. The setting applies only to the shared keyboard.
 - **A dead input session is recovered instead of waited out.** The Fox now treats a rejected TLS reconnect after the last accepted client as a stale session, restarts the Linux input client, and offers **Reconnect keyboard sharing** on the Mac and a refresh button in the Linux card. A half-open session can hold `ESTABLISHED` for days, which is why the socket check alone still said **Connected**.
 - Mouse and keyboard sharing refreshes once after wake or when an interrupted input connection returns, while respecting Pause.
 - An open desktop keeps trying to reconnect after a network interruption, with longer waits between attempts.

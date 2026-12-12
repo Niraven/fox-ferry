@@ -115,14 +115,18 @@ struct QuickActions: View {
             }
         }
         .contentShape(Rectangle())
-        .dropDestination(for: URL.self) { items, _ in model.acceptFileDrop(items) } isTargeted: { value in
+        .dropDestination(for: URL.self) { items, _ in
+            guard model.acceptFileDrop(items) else { return false }
+            close()
+            return true
+        } isTargeted: { value in
             targetingFile = value && model.selected != nil && model.running == nil
         }
     }
 
     private var sendRow: some View {
         HStack(spacing: 6) {
-            Button("Send file…") { model.chooseFile() }
+            Button("Send file…") { close(); model.chooseFile() }
                 .buttonStyle(FoxSecondaryButtonStyle())
                 .disabled(model.running != nil)
             Button("Send link…") {
@@ -142,8 +146,8 @@ struct QuickActions: View {
                     }
                     Divider()
                 }
-                Button("Send screenshot…") { model.chooseFile(imagesOnly: true) }
-                Button("Choose receive folder…") { model.chooseReceiveFolder() }
+                Button("Send screenshot…") { close(); model.chooseFile(imagesOnly: true) }
+                Button("Choose receive folder…") { close(); model.chooseReceiveFolder() }
                 Divider()
                 if let target = model.selected {
                     Toggle("Receive handoffs from \(model.selectedName)", isOn: Binding(

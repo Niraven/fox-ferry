@@ -373,30 +373,24 @@ final class LinkController: NSObject, NSApplicationDelegate {
             desktop: desktop,
             inbox: inbox,
             portForwards: inbox.portForwards,
-            close: { [weak self] in self?.popover.performClose(nil) },
+            close: { [weak self] in self?.popover.close() },
             workbench: { [weak self] in self?.showWorkbench() }
         ))
         panel.sizingOptions = [.preferredContentSize]
         popover.contentViewController = panel
+        // A Finder drop must not present a popover over the active app.
+        let backgroundDrop: @MainActor ([URL]) -> Bool = { [weak self] urls in
+            self?.workbenchModel.acceptFileDrop(urls) ?? false
+        }
         if let button = menuItem.button {
             button.setAccessibilityLabel("Fox Ferry")
             button.target = self
             button.action = #selector(toggle)
-            button.addSubview(StatusBarDropOverlay(button: button) { [weak self] urls in
-                guard let self else { return false }
-                let accepted = self.workbenchModel.acceptFileDrop(urls)
-                self.showPopover(prewarm: false)
-                return accepted
-            })
+            button.addSubview(StatusBarDropOverlay(button: button, onDrop: backgroundDrop))
         }
         redraw()
         edgeDropShelf = EdgeDropShelfController(
-            onDrop: { [weak self] urls in
-                guard let self else { return false }
-                let accepted = self.workbenchModel.acceptFileDrop(urls)
-                self.showPopover(prewarm: false)
-                return accepted
-            },
+            onDrop: backgroundDrop,
             targetName: { [weak self] in self?.workbenchModel.selectedName ?? "Linux" }
         )
         updateEdgeShelf(selected: workbenchModel.selected, layout: model.layout)
@@ -434,10 +428,12 @@ final class LinkController: NSObject, NSApplicationDelegate {
         workbenchModel.$receivingPeer.removeDuplicates().sink { [weak self] address in
             self?.startInbox(for: address)
         }.store(in: &observations)
-        model.$activity.map { $0?.needsAttention ?? false }.removeDuplicates().sink { [weak self] warning in
-            self?.warning = warning
-            self?.redraw()
-        }.store(in: &observations)
+        model.$activity.combineLatest(workbenchModel.$error)
+            .map { activity, error in activity?.needsAttention == true || error != nil }
+            .removeDuplicates().sink { [weak self] warning in
+                self?.warning = warning
+                self?.redraw()
+            }.store(in: &observations)
         workbenchModel.$reachability.dropFirst().sink { [weak self] _ in
             guard let self else { return }
             self.redraw()
@@ -490,7 +486,10 @@ final class LinkController: NSObject, NSApplicationDelegate {
         sleepObserver = workspaceNotifications.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.desktop.prepareForSleep() }
+            MainActor.assumeIsolated {
+                self?.dismissPanels()
+                self?.desktop.prepareForSleep()
+            }
         }
         wakeObserver = workspaceNotifications.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -518,23 +517,29 @@ final class LinkController: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !popover.isShown { toggle() }
+        if !flag && !popover.isShown { toggle() }
         return false
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        dismissPanels()
+    }
+
+    private func dismissPanels() {
+        popover.close()
+        quickWindow?.orderOut(nil)
     }
 
     @objc func toggle() {
         if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            showPopover()
+            popover.close()
+            return
         }
-    }
-
-    private func showPopover(prewarm: Bool = true) {
-        guard !popover.isShown, let button = menuItem.button else { return }
+        guard let button = menuItem.button else { return }
+        quickWindow?.orderOut(nil)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         Task { await model.loadActivity() }
-        if prewarm { Task { await workbenchModel.prewarm() } }
+        Task { await workbenchModel.prewarm() }
     }
 
     private func updateClipboard(inputConnected: Bool, desktopHost: String?, selected: String?) {
@@ -604,8 +609,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
     }
 
     private func showWorkbench() {
-        quickWindow?.orderOut(nil)
-        popover.performClose(nil)
+        dismissPanels()
         if workbenchWindow == nil {
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 580, height: 450),
@@ -624,7 +628,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
     }
 
     private func showQuickActions() {
-        popover.performClose(nil)
+        popover.close()
         if let quickWindow, quickWindow.isVisible {
             quickWindow.orderOut(nil)
             return
@@ -634,8 +638,10 @@ final class LinkController: NSObject, NSApplicationDelegate {
                                  styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
             window.title = "Fox Ferry Quick Actions"
             window.isReleasedWhenClosed = false
-            window.isFloatingPanel = true
-            window.hidesOnDeactivate = false
+            window.isRestorable = false
+            window.isFloatingPanel = false
+            window.level = .normal
+            window.hidesOnDeactivate = true
             let view = NSHostingController(rootView: QuickActions(model: workbenchModel, desktop: desktop, inbox: inbox,
                 input: model,
                 close: { [weak window] in window?.orderOut(nil) },
@@ -823,7 +829,11 @@ struct LinkPanel: View {
         }
         .padding(10)
         .foxCard()
-        .dropDestination(for: URL.self) { items, _ in devices.acceptFileDrop(items) } isTargeted: { value in
+        .dropDestination(for: URL.self) { items, _ in
+            guard devices.acceptFileDrop(items) else { return false }
+            close()
+            return true
+        } isTargeted: { value in
             targetingFile = value && devices.selected != nil && devices.running == nil
         }
     }
@@ -857,8 +867,8 @@ struct LinkPanel: View {
                     enteringLink = true
                     linkFocused = true
                 }
-                Button("Send a screenshot…") { devices.chooseFile(imagesOnly: true) }
-                Button("Choose receive folder…") { devices.chooseReceiveFolder() }
+                Button("Send a screenshot…") { close(); devices.chooseFile(imagesOnly: true) }
+                Button("Choose receive folder…") { close(); devices.chooseReceiveFolder() }
                 Divider()
                 Toggle("Show Linux jobs", isOn: $showsJobs)
                 Toggle("Show Linux agents", isOn: $showsAgents)
@@ -1080,7 +1090,7 @@ struct LinkPanel: View {
 
     private var sendRow: some View {
         HStack(spacing: 6) {
-            Button { devices.chooseFile() } label: {
+            Button { close(); devices.chooseFile() } label: {
                 Label("Send file…", systemImage: "arrow.up.doc")
             }
             .buttonStyle(FoxSecondaryButtonStyle())
@@ -1248,6 +1258,10 @@ struct LinkPanel: View {
                     .font(.system(size: 10))
                     .foregroundStyle(palette.textTertiary)
             }
+            Button(action: close) { Image(systemName: "xmark") }
+                .buttonStyle(FoxIconButtonStyle())
+                .accessibilityLabel("Close menu")
+                .help("Close menu (Esc)")
         }
     }
 

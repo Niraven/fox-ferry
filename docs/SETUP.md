@@ -59,6 +59,8 @@ Open **Mouse layout** in the Mac fox menu. Choose the diagram that matches where
 
 Cross the selected edge of the Mac desktop to move to Linux. Cross the opposite edge of the Linux desktop to return. The Fox status names the layer that needs attention, such as Tailscale, SSH, or mouse and keyboard sharing. Open **Mouse layout** to see what to check next.
 
+On Omarchy, run `./script/install_hypr_hotkey.sh` to install or refresh the shortcut and shared keyboard settings. The Waynergy virtual keyboard waits 550 ms before repeating a held key at 25 characters per second. This gives delayed key releases time to arrive. The physical keyboard keeps its usual settings.
+
 ### If mouse or keyboard sharing stops
 
 A live Waynergy client can keep a dead TLS session open, so the Fox can still say **Connected** while the pointer does nothing. Reconnect from either side.
@@ -75,6 +77,7 @@ Crossing geometry is recorded when you apply **Mouse layout**, from the Linux mo
 ## Quick actions, clipboard, and projects
 
 - **Control + Option + J** opens the Mac quick panel for the last desktop, file, link, screenshot, or saved project. On Omarchy, `./script/install_hypr_hotkey.sh` adds **Ctrl + Alt + J** for the Linux quick panel.
+- The Mac menu and Quick Actions close when Fox Ferry loses focus. Press **Esc** or use the close button to dismiss them. Dropping files on the menu-bar fox or Edge Drop Shelf leaves the menu closed. Open it to see a recent delivery or retry a failed transfer. After five minutes, look under **All controls → Transfer inbox** for completed deliveries.
 - Drop one or more files or folders directly onto the Mac menu-bar Fox icon (or Mac Quick Actions via **Control + Option + J**) to send them to the named Linux device. On Omarchy, drop them onto the fox on the tray card to queue them for the Mac. The card reports queued or delivered, offers **Retry** when a transfer fails, and confirms delivery from the Mac's receipt.
 - A dropped folder is zipped automatically on either Mac or Linux before it is sent, so the receiving machine gets `<folder>.zip` with the folder's files inside. Folders that are empty, larger than 10 GiB, or contain a key or certificate file (`.pem`, `.key`, `.p12`, `.kdbx`, `credentials`, `cookies`) are not sent, and symlinks inside a dropped folder are skipped.
 - To glance at Linux jobs, open **More actions** in the Mac menu and enable **Show Linux jobs**. Choose a job to see its logs or artifact. The glance view refreshes while the menu is open.

@@ -24,6 +24,7 @@ struct HandoffTransfer: Identifiable, Codable, Sendable {
     let direction: Direction
     var item: HandoffItem
     var created = Date()
+    var deliveredAt: Date?
     var status: Status = .queued
     var volume: String?
     var path: String?
@@ -58,6 +59,7 @@ struct HandoffTransfer: Identifiable, Codable, Sendable {
 
     mutating func finish(path: String?) {
         status = .delivered
+        deliveredAt = Date()
         self.path = path
         error = nil
         if item.kind == "link" {
@@ -90,6 +92,16 @@ final class HandoffInbox: ObservableObject {
 
     func latestOutgoingFile(to address: String?) -> HandoffTransfer? {
         records.first { $0.address == address && $0.direction == .outgoing && $0.item.kind == "file" }
+    }
+
+    /// Keep the full receipt in the inbox. Older ledgers only have a creation date.
+    func compactOutgoingFile(to address: String?, now: Date = Date()) -> HandoffTransfer? {
+        records.first { record in
+            guard record.address == address, record.direction == .outgoing, record.item.kind == "file" else {
+                return false
+            }
+            return record.status != .delivered || now.timeIntervalSince(record.deliveredAt ?? record.created) < 300
+        }
     }
 
     init(storage: URL = FileManager.default.homeDirectoryForCurrentUser

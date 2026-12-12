@@ -115,7 +115,7 @@ struct FoxTransferFeedback: View {
     private var palette: FoxPalette { FoxPalette(scheme: scheme) }
 
     var body: some View {
-        if let record = inbox.latestOutgoingFile(to: address) {
+        if let record = inbox.compactOutgoingFile(to: address) {
             HStack(alignment: .center, spacing: 8) {
                 if record.status == .sending {
                     ProgressView().controlSize(.small).accessibilityHidden(true)

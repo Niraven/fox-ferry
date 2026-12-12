@@ -410,8 +410,12 @@ final class WorkbenchModel: ObservableObject {
                 "Sent \(delivered) of \(items.count) items to \(device). \(firstFailure)"
         } else {
             error = nil
-            notice = items.count == 1 ? "Sent \(lastName) to \(device)." :
-                "Sent \(delivered) items to \(device)."
+            // A single durable transfer already has a destination and Show action.
+            if items.count > 1 {
+                notice = "Sent \(delivered) items to \(device)."
+            } else if transferProtocols[target] != true {
+                notice = "Sent \(lastName) to \(device)."
+            }
         }
     }
 

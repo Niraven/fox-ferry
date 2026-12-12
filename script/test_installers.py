@@ -206,6 +206,16 @@ class HotkeyInstallerTests(InstallerTestCase):
         run = self.run_installer("install_hypr_hotkey.sh")
         self.assertNotEqual(run.returncode, 0)
 
+    def test_repeat_tuning_is_scoped_to_the_waynergy_keyboard(self):
+        for _ in range(2):
+            run = self.run_installer("install_hypr_hotkey.sh")
+            self.assertEqual(run.returncode, 0, run.stderr)
+        module = self.bindings.with_name("handoff-fox.lua").read_text()
+        self.assertEqual(module.count("hl.device("), 1)
+        self.assertNotIn("hl.config(", module)
+        self.assertRegex(module, r'hl\.device\(\{\s*name = "hl-virtual-keyboard-waynergy",'
+                                 r'\s*repeat_delay = 550,\s*repeat_rate = 25,\s*\}\)')
+
 
 if __name__ == "__main__":
     unittest.main()
