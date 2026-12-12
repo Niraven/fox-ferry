@@ -5,7 +5,7 @@ import Darwin
 import Foundation
 import OSLog
 
-private struct ClipboardFrame: Codable, Sendable {
+struct ClipboardFrame: Codable, Sendable {
     let kind: String
     var text: String?
     var mime: String?
@@ -33,12 +33,9 @@ final class ClipboardSync: ObservableObject {
     private let writes = DispatchQueue(label: "io.github.niraven.handofffox.clipboard")
     private let log = Logger(subsystem: "io.github.niraven.handofffox", category: "Clipboard")
     private var connected = false
-    private var observed = 0
+    private var session: ClipboardSession?
     private var loop: Task<Void, Never>?
     private var reader: Task<Void, Never>?
-    private var imageTask: Task<Void, Never>?
-    private var imageAttempt: UUID?
-    private var imageAttemptCount = 0
     private var process: Process?
     private var writer: ClipboardWriter?
     private var channel: UUID?
@@ -127,78 +124,7 @@ final class ClipboardSync: ObservableObject {
             heartbeat = now.addingTimeInterval(8)
             send(ClipboardFrame(kind: "ping"))
         }
-        if ready { _ = sendNewMacCopy() }
-    }
-
-    private func sendNewMacCopy() -> Bool {
-        let count = board.changeCount
-        guard count != observed else { return false }
-        if ClipboardTransfer.isProtected(board) {
-            observed = count
-            return false
-        }
-        if let text = board.string(forType: .string) {
-            observed = count
-            guard ClipboardTransfer.valid(text), board.changeCount == count else { return false }
-            cancelImageSend()
-            send(ClipboardFrame(kind: "clipboard", text: text))
-            return true
-        }
-        let pngData = board.data(forType: .png)
-        let tiffData = pngData == nil ? board.data(forType: .tiff) : nil
-        guard pngData != nil || tiffData != nil else {
-            observed = count
-            return false
-        }
-        guard board.changeCount == count else { return false }
-        // The encode can outlast a tick. Marking the change now would drop a
-        // failed image; cancelling the in-flight task would drop it too.
-        if imageAttempt != nil, imageAttemptCount == count { return true }
-        let identity = channel
-        let attempt = UUID()
-        imageAttempt = attempt
-        imageAttemptCount = count
-        imageTask?.cancel()
-        imageTask = Task.detached(priority: .utility) { [weak self] in
-            let png: Data?
-            if let pngData {
-                png = pngData
-            } else if let tiffData, let rep = NSBitmapImageRep(data: tiffData) {
-                png = rep.representation(using: .png, properties: [:])
-            } else {
-                png = nil
-            }
-            await MainActor.run { [weak self] in
-                self?.finishImageSend(attempt, count: count, identity: identity, png: png)
-            }
-        }
-        return true
-    }
-
-    private func finishImageSend(_ attempt: UUID, count: Int, identity: UUID?, png: Data?) {
-        guard imageAttempt == attempt else { return }
-        // Keep the attempt when the channel is gone so reconnect can retry this
-        // change. A newer copy replaces the attempt itself.
-        guard channel == identity, board.changeCount == count else { return }
-        imageAttempt = nil
-        imageTask = nil
-        guard !Task.isCancelled else { return }
-        guard let png, !png.isEmpty else { return }
-        if png.count > ClipboardLimits.maxImageBytes {
-            observed = count
-            return
-        }
-        guard ready else { return }
-        let digest = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
-        guard send(ClipboardFrame(kind: "clipboard-image", mime: "image/png",
-                                  sha256: digest, data: png.base64EncodedString())) else { return }
-        observed = count
-    }
-
-    private func cancelImageSend() {
-        imageAttempt = nil
-        imageTask?.cancel()
-        imageTask = nil
+        session?.poll()
     }
 
     private func start() {
@@ -218,23 +144,10 @@ final class ClipboardSync: ObservableObject {
         ssh.standardInput = input
         ssh.standardOutput = output
         ssh.standardError = FileHandle.nullDevice
-        let count = board.changeCount
-        let retryImage = imageAttempt != nil && imageAttemptCount == count
-        if !retryImage {
-            observed = count
-            imageAttempt = nil
-        }
         do { try ssh.run() } catch {
             retryAfter = Date().addingTimeInterval(4)
             return
         }
-        if retryImage {
-            // The image frame never went out. Leave the change count dirty so
-            // this channel sends it once the receiver is ready.
-            imageAttempt = nil
-            imageTask = nil
-        }
-
         let identity = UUID()
         channel = identity
         process = ssh
@@ -256,52 +169,42 @@ final class ClipboardSync: ObservableObject {
         }
     }
 
-    @discardableResult
-    private func send(_ frame: ClipboardFrame) -> Bool {
-        guard let writer, var bytes = try? JSONEncoder().encode(frame) else { return false }
-        bytes.append(10)
-        let payload = bytes
-        writes.async { writer.write(payload) }
-        return true
+    private func send(_ frame: ClipboardFrame) {
+        guard let writer else { return }
+        writes.async {
+            let encoder = JSONEncoder()
+            // Escaping base64 slashes can push a 16 MiB PNG over the frame limit.
+            encoder.outputFormatting = .withoutEscapingSlashes
+            guard var bytes = try? encoder.encode(frame) else { return }
+            bytes.append(10)
+            writer.write(bytes)
+        }
     }
 
     private func receive(_ bytes: Data, on identity: UUID) {
         guard identity == channel else { return }
-        frames.append(bytes)
-        while let newline = frames.firstIndex(of: 10) {
-            let line = frames[..<newline]
-            frames.removeSubrange(...newline)
-            guard line.count <= ClipboardLimits.maxImageFrameBytes,
-                  let frame = try? JSONDecoder().decode(ClipboardFrame.self, from: line) else {
+        // Scan only the new chunk. Rescanning the entire partial image for
+        // each 8 KiB read stalls the main actor on full-size screenshots.
+        var remaining = bytes
+        while let newline = remaining.firstIndex(of: 10) {
+            frames.append(remaining[..<newline])
+            remaining = remaining[remaining.index(after: newline)...]
+            guard frames.count <= ClipboardLimits.maxImageFrameBytes,
+                  let frame = try? JSONDecoder().decode(ClipboardFrame.self, from: frames) else {
                 close()
                 return
             }
-            switch frame.kind {
-            case "ready":
+            frames.removeAll(keepingCapacity: false)
+            if frame.kind == "ready" {
+                guard !ready else { continue }
+                session = ClipboardSession(board: board) { [weak self] frame in self?.send(frame) }
                 ready = true
                 log.info("Automatic clipboard sharing connected")
-            case "clipboard":
-                guard ready, let text = frame.text, ClipboardTransfer.valid(text),
-                      !sendNewMacCopy(), !ClipboardTransfer.isProtected(board) else { continue }
-                board.clearContents()
-                board.setString(text, forType: .string)
-                observed = board.changeCount
-            case "clipboard-image":
-                guard ready, frame.mime == "image/png", let encoded = frame.data,
-                      let raw = Data(base64Encoded: encoded),
-                      !raw.isEmpty, raw.count <= ClipboardLimits.maxImageBytes else { continue }
-                if let expected = frame.sha256 {
-                    let digest = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
-                    guard digest == expected else { continue }
-                }
-                guard !sendNewMacCopy(), !ClipboardTransfer.isProtected(board) else { continue }
-                board.clearContents()
-                board.setData(raw, forType: .png)
-                observed = board.changeCount
-            default:
-                continue
+            } else {
+                session?.receive(frame)
             }
         }
+        frames.append(remaining)
         if frames.count > ClipboardLimits.maxImageFrameBytes { close() }
     }
 
@@ -314,8 +217,8 @@ final class ClipboardSync: ObservableObject {
         writer?.invalidate()
         reader?.cancel()
         reader = nil
-        imageTask?.cancel()
-        imageTask = nil
+        session?.cancel()
+        session = nil
         if let process, process.isRunning { process.terminate() }
         process = nil
         if let writer { writes.async { writer.close() } }
@@ -323,6 +226,103 @@ final class ClipboardSync: ObservableObject {
         frames.removeAll(keepingCapacity: false)
         ready = false
         retryAfter = Date().addingTimeInterval(4)
+    }
+}
+
+// Each ready channel gets its own baseline. A selection from a previous
+// device, a pause or a disconnected interval never becomes a pending send.
+@MainActor
+final class ClipboardSession {
+    private let board: NSPasteboard
+    private let send: (ClipboardFrame) -> Void
+    private var observed: Int
+    private var imageTask: Task<Void, Never>?
+
+    init(board: NSPasteboard, send: @escaping (ClipboardFrame) -> Void) {
+        self.board = board
+        self.send = send
+        observed = board.changeCount
+    }
+
+    func cancel() {
+        imageTask?.cancel()
+        imageTask = nil
+    }
+
+    func poll() {
+        let count = board.changeCount
+        guard observed != count else { return }
+        cancel()
+        observed = count
+        guard !ClipboardTransfer.isManualImport(board, count: count),
+              !ClipboardTransfer.isProtected(board), board.types?.contains(.fileURL) != true else { return }
+        if let text = board.string(forType: .string), !text.isEmpty {
+            guard ClipboardTransfer.valid(text), board.changeCount == count else { return }
+            send(ClipboardFrame(kind: "clipboard", text: text))
+            return
+        }
+        let png = board.data(forType: .png)
+        let tiff = png == nil ? board.data(forType: .tiff) : nil
+        guard png != nil || tiff != nil, board.changeCount == count else { return }
+        imageTask = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let data = png ?? tiff.flatMap {
+                NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:])
+            }
+            let frame = data.flatMap(ClipboardFrame.image)
+            await MainActor.run { [weak self] in
+                guard !Task.isCancelled, let self, self.observed == count else { return }
+                self.imageTask = nil
+                guard let frame, self.board.changeCount == count,
+                      !ClipboardTransfer.isProtected(self.board) else { return }
+                self.send(frame)
+            }
+        }
+    }
+
+    func receive(_ frame: ClipboardFrame) {
+        // A fresh local copy wins the race with a remote update. Do not
+        // overwrite a screenshot still being converted or a sensitive item.
+        guard board.changeCount == observed else {
+            poll()
+            return
+        }
+        guard imageTask == nil, !ClipboardTransfer.isProtected(board) else { return }
+        switch frame.kind {
+        case "clipboard":
+            guard let text = frame.text, ClipboardTransfer.valid(text),
+                  board.string(forType: .string)?.utf8.elementsEqual(text.utf8) != true,
+                  board.changeCount == observed else { return }
+            board.clearContents()
+            board.setString(text, forType: .string)
+        case "clipboard-image":
+            guard frame.mime == "image/png", let encoded = frame.data,
+                  let raw = Data(base64Encoded: encoded), ClipboardFrame.validPNG(raw),
+                  frame.sha256 == nil || frame.sha256 == ClipboardFrame.digest(raw),
+                  board.data(forType: .png) != raw, board.changeCount == observed else { return }
+            board.clearContents()
+            board.setData(raw, forType: .png)
+        default:
+            return
+        }
+        observed = board.changeCount
+    }
+}
+
+private extension ClipboardFrame {
+    static func validPNG(_ data: Data) -> Bool {
+        data.count <= ClipboardLimits.maxImageBytes &&
+            data.starts(with: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    }
+
+    static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func image(_ png: Data) -> ClipboardFrame? {
+        guard validPNG(png) else { return nil }
+        return ClipboardFrame(kind: "clipboard-image", mime: "image/png",
+                              sha256: digest(png), data: png.base64EncodedString())
     }
 }
 

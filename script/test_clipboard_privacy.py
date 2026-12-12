@@ -251,6 +251,70 @@ class ClipboardPrivacyTests(unittest.TestCase):
         process.stdin.close()
         process.wait(timeout=10)
 
+    def test_coalesced_mac_writes_do_not_swallow_linux_recopy(self):
+        # Wayland only reported the last write. Copying the first value again
+        # is a fresh Linux selection, even within the echo timeout.
+        script = WL_PASTE[:WL_PASTE.index('    while [ ! -f "$STATE/copied"')] + """
+    while ! grep -qx second "$STATE/clipboard.bin"; do sleep 0.02; done
+    "$@" < "$STATE/clipboard.bin"
+    printf first | "$@"
+    printf sentinel | "$@"
+    exit 0
+fi
+"""
+        (self.bin / "wl-paste").write_text(script)
+        with subprocess.Popen(
+            [sys.executable, str(PEER), "--watch-clipboard"], env=self.env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+        ) as process:
+            def receive():
+                self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+                return json.loads(process.stdout.readline())
+
+            try:
+                self.assertEqual(receive(), {"kind": "ready"})
+                process.stdin.write(b'{"kind":"clipboard","text":"first"}\n'
+                                    b'{"kind":"clipboard","text":"second"}\n')
+                self.assertEqual(receive(), {"kind": "clipboard", "text": "first"})
+                self.assertEqual(receive(), {"kind": "clipboard", "text": "sentinel"})
+            finally:
+                process.stdin.close()
+                process.wait(timeout=5)
+
+    def test_screenshot_uses_event_bytes_even_if_selection_has_changed(self):
+        marker = self.state / "ready"
+        marker.touch()
+        png = b"\x89PNG\r\n\x1a\n" + b"\xff" * (LIMIT + 1)
+        self.set_clipboard(b"\x89PNG\r\n\x1a\nnewer selection")
+        self.set_types("image/png\ntext/plain\n")
+        for metadata in ({"CLIPBOARD_TYPE": "image/png"}, {}):
+            with self.subTest(metadata=metadata):
+                run = subprocess.run(
+                    [sys.executable, str(PEER), "--clipboard-event", str(marker)],
+                    env=self.env | metadata, input=png, capture_output=True, timeout=10,
+                )
+                frame = json.loads(run.stdout)
+                self.assertEqual(frame["sha256"], sha256(png).hexdigest())
+                self.assertEqual(base64.b64decode(frame["data"]), png)
+
+    def test_screenshot_rejects_protected_file_and_invalid_events(self):
+        marker = self.state / "ready"
+        marker.touch()
+        png = b"\x89PNG\r\n\x1a\ntest"
+        self.set_clipboard(png)
+        cases = [(hint, png) for hint in ("text/uri-list", *HINTS)]
+        cases.extend([("", b"invalid"), ("", png + bytes(16 * 1024 * 1024))])
+        for hint, data in cases:
+            with self.subTest(hint=hint, size=len(data)):
+                self.set_types("image/png\n" + hint)
+                run = subprocess.run(
+                    [sys.executable, str(PEER), "--clipboard-event", str(marker)],
+                    env=self.env | {"CLIPBOARD_TYPE": "image/png"},
+                    input=data, capture_output=True, timeout=10,
+                )
+                self.assertEqual(run.returncode, 0)
+                self.assertEqual(run.stdout, b"")
+
     def test_clipboard_event_drains_oversized_and_image_stdin(self):
         marker = self.state / "ready"
         marker.touch()

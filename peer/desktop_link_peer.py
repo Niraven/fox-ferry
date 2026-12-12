@@ -38,12 +38,12 @@ MAX_ARTIFACT = 2 * 1024 * 1024
 MAX_CLIPBOARD = 64 * 1024
 MAX_CLIPBOARD_IMAGE = 16 * 1024 * 1024
 MAX_CLIPBOARD_IMAGE_FRAME = 24 * 1024 * 1024
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_FILE = 10 * 1024 * 1024 * 1024
 OUTBOX = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "desktop-link/outbox"
 JOBS = OUTBOX.parent / "jobs"
 HEADLESS_TYPES = {"text": ("clipboard", "text/plain;charset=utf-8"),
                   "image/png": ("clipboard-image", "image/png")}
-HEADLESS_MIMES = {mime for _, mime in HEADLESS_TYPES.values()}
 JOB_TIMEOUT = 900
 QUEUE_TTL = 7 * 24 * 60 * 60
 ORPHAN_TTL = 24 * 60 * 60
@@ -811,7 +811,9 @@ def _read_headless_record_fd(dir_fd):
         return None
     if (not isinstance(meta, dict) or not isinstance(meta.get("kind"), str)
             or meta.get("kind") not in {"clipboard", "clipboard-image"}
-            or not isinstance(meta.get("mime"), str) or meta.get("mime") not in HEADLESS_MIMES
+            or (meta["kind"], meta.get("mime")) not in HEADLESS_TYPES.values()
+            or (meta["kind"] == "clipboard" and (len(raw) > MAX_CLIPBOARD or b"\x00" in raw))
+            or (meta["kind"] == "clipboard-image" and not raw.startswith(PNG_SIGNATURE))
             or not isinstance(meta.get("seq"), int)
             or sha256(raw).hexdigest() != meta.get("sha256")):
         return None
@@ -894,7 +896,7 @@ def headless_copy(options):
     kind, mime = headless_clipboard_type(options)
     limit = MAX_CLIPBOARD if kind == "clipboard" else MAX_CLIPBOARD_IMAGE
     raw = sys.stdin.buffer.read(limit + 1)
-    if not 0 < len(raw) <= limit:
+    if not 0 < len(raw) <= limit or (kind == "clipboard-image" and not raw.startswith(PNG_SIGNATURE)):
         raise RequestError("Copy nonempty plain text up to 64 KiB." if kind == "clipboard"
                            else "Copy a PNG image up to 16 MiB.")
     if kind == "clipboard":
@@ -975,7 +977,7 @@ def clipboard_image_bytes(data_b64, expected_sha=None):
         raw = base64.b64decode(data_b64, validate=True)
     except ValueError as error:
         raise RequestError("Clipboard image payload is not valid base64.") from error
-    if not raw or len(raw) > MAX_CLIPBOARD_IMAGE:
+    if not raw.startswith(PNG_SIGNATURE) or len(raw) > MAX_CLIPBOARD_IMAGE:
         raise RequestError("Copy a PNG image up to 16 MiB.")
     digest = sha256(raw).hexdigest()
     if expected_sha is not None and expected_sha != digest:
@@ -1088,7 +1090,7 @@ def drain_before_deadline(descriptor, keep_limit, seconds):
     while True:
         remaining = deadline_at - time.monotonic()
         if remaining <= 0:
-            break
+            return None  # A partial selection is never a copy.
         if select.select([descriptor], [], [], remaining)[0]:
             chunk = os.read(descriptor, 65_536)
             if not chunk:
@@ -1108,8 +1110,13 @@ def send_clipboard_frame(kind, **fields):
 
 def clipboard_event(marker):
     # wl-paste invokes this once per selection and waits for the helper to exit.
-    raw = drain_before_deadline(sys.stdin.fileno(), MAX_CLIPBOARD, 4)
-    if not marker.exists():
+    baseline = not marker.exists()
+    mime = os.environ.get("CLIPBOARD_TYPE")
+    # Older watchers omit the MIME type, even for screenshots. Retain the
+    # event itself: a second paste can already belong to another selection.
+    limit = MAX_CLIPBOARD if mime and mime.startswith("text/") else MAX_CLIPBOARD_IMAGE
+    raw = drain_before_deadline(sys.stdin.fileno(), 0 if baseline else limit, 4)
+    if baseline:
         marker.touch()
         send_clipboard_frame("ready")
         return
@@ -1117,10 +1124,9 @@ def clipboard_event(marker):
     state = os.environ.get("CLIPBOARD_STATE")
     if state is not None and state != "data":
         return
-    mime = os.environ.get("CLIPBOARD_TYPE")
-    if mime == "text/uri-list":
+    if not raw or mime == "text/uri-list":
         return
-    if not mime and raw and raw.startswith(b"file://") and b"\r\n" in raw:
+    if not mime and raw.startswith(b"file://") and b"\r\n" in raw:
         return
     formats = subprocess.run(["wl-paste", "--list-types"], capture_output=True, timeout=3, check=False)
     if formats.returncode or protected_clipboard(formats.stdout):
@@ -1130,26 +1136,19 @@ def clipboard_event(marker):
     # back to the Mac as shared clipboard text.
     if b"text/uri-list" in names:
         return
+    if mime == "image/png" or (not mime and raw.startswith(PNG_SIGNATURE)):
+        if b"image/png" in names and raw.startswith(PNG_SIGNATURE):
+            send_clipboard_frame("clipboard-image", mime="image/png",
+                                 sha256=sha256(raw).hexdigest(),
+                                 data=base64.b64encode(raw).decode("ascii"))
+        return
     has_text = any(name.startswith(b"text/plain") or name == b"UTF8_STRING" for name in names)
     if has_text and (not mime or mime.startswith("text/plain") or mime in {"UTF8_STRING", "TEXT", "STRING"}):
-        if raw and b"\x00" not in raw and len(raw) <= MAX_CLIPBOARD:
+        if b"\x00" not in raw and len(raw) <= MAX_CLIPBOARD:
             try:
                 send_clipboard_frame("clipboard", text=raw.decode("utf-8"))
             except UnicodeDecodeError:
                 pass
-        return
-    if b"image/png" in names:
-        try:
-            image = read_clipboard_image(os.environ)
-            if image:
-                send_clipboard_frame(
-                    "clipboard-image",
-                    mime="image/png",
-                    sha256=sha256(image).hexdigest(),
-                    data=base64.b64encode(image).decode("ascii"),
-                )
-        except RequestError:
-            pass
 
 
 def _stop_watch(watch):
@@ -1168,13 +1167,14 @@ def _stop_watch(watch):
 
 def clipboard_echo(echoes, digest):
     now = time.monotonic()
-    while echoes and echoes[0][1] < now:
-        echoes.popleft()
-    match = next((entry for entry in echoes if entry[0] == digest), None)
-    if match is None:
-        return False
-    echoes.remove(match)
-    return True
+    # Watch events are ordered, but adjacent writes can coalesce. Once the
+    # newer write is observed, earlier missing events cannot still be echoes.
+    for index, (pending, deadline) in enumerate(echoes):
+        if pending == digest and now <= deadline:
+            for _ in range(index + 1):
+                echoes.popleft()
+            return True
+    return False
 
 
 def relay_headless_clipboard(item):
@@ -1194,7 +1194,6 @@ def headless_clipboard_stream():
     """Share the receiver's own clipboard on a machine with no display server."""
     incoming = sys.stdin.fileno()
     incoming_buf = bytearray()
-    echoes = deque(maxlen=16)
     stored = read_headless_clipboard()
     last_seq = stored["seq"] if stored else 0
     # The first poll refreshes this after whatever was already stored, so a
@@ -1227,6 +1226,8 @@ def headless_clipboard_stream():
         # line, so waiting for the newline would let the 28s timer expire mid-frame.
         expires = time.monotonic() + 28
         incoming_buf.extend(chunk)
+        if b"\n" not in chunk and len(incoming_buf) <= MAX_CLIPBOARD_IMAGE_FRAME:
+            continue
         while b"\n" in incoming_buf:
             at = incoming_buf.index(b"\n")
             if at > MAX_CLIPBOARD_IMAGE_FRAME:
@@ -1244,7 +1245,9 @@ def headless_clipboard_stream():
             else:
                 continue
             last_seq = item["seq"]
-            last_signature = headless_clipboard_signature()
+            # A local copy may already have replaced this write. Poll its
+            # sequence before accepting the new file signature as observed.
+            last_signature = None
         if len(incoming_buf) > MAX_CLIPBOARD_IMAGE_FRAME:
             raise RequestError("Clipboard frame is too large.")
 
@@ -1309,6 +1312,9 @@ def clipboard_stream():
                         expires = time.monotonic() + 28
                     buf = incoming_buf if fd == incoming else watch_buf
                     buf.extend(chunk)
+                    # Scan only new data until the end of a large screenshot.
+                    if b"\n" not in chunk and len(buf) <= MAX_CLIPBOARD_IMAGE_FRAME:
+                        continue
                     while b"\n" in buf:
                         at = buf.index(b"\n")
                         if at > MAX_CLIPBOARD_IMAGE_FRAME:
@@ -1328,6 +1334,7 @@ def clipboard_stream():
                                 put_clipboard_image(raw, env)
                                 echoes.append((bytes.fromhex(digest_hex), time.monotonic() + 6))
                         elif kind == "ready":
+                            echoes.clear()  # New watcher, new selection baseline.
                             restart_failures = 0
                             if not ready:
                                 ready = True

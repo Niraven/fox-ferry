@@ -115,6 +115,8 @@ class HeadlessBridgeTests(unittest.TestCase):
         self.assertEqual(self.paste().stdout, b"kept")
         self.assertNotEqual(self.copy(b"nul\x00text").returncode, 0)
         self.assertNotEqual(self.copy(b"\xff\xfe", "text").returncode, 0)
+        self.assertNotEqual(self.copy(b"not a PNG", "image/png").returncode, 0)
+        self.assertEqual(self.paste().stdout, b"kept")
         unknown = self.copy(b"data", "text/html")
         self.assertNotEqual(unknown.returncode, 0)
 
@@ -183,6 +185,9 @@ class HeadlessBridgeTests(unittest.TestCase):
         self.assertEqual(self.copy(b"typed on linux").returncode, 0)
         self.assertEqual(frame(15), {"kind": "clipboard", "text": "typed on linux"})
 
+        self.assertEqual(self.copy(b"typed on linux").returncode, 0)
+        self.assertEqual(frame(5), {"kind": "clipboard", "text": "typed on linux"})
+
         linux_png = b"\x89PNG\r\n\x1a\nlinux-screenshot"
         self.assertEqual(self.copy(linux_png, "image/png").returncode, 0)
         relayed = frame(15)
@@ -190,6 +195,9 @@ class HeadlessBridgeTests(unittest.TestCase):
         self.assertEqual(relayed["mime"], "image/png")
         self.assertEqual(relayed["sha256"], sha256(linux_png).hexdigest())
         self.assertEqual(base64.b64decode(relayed["data"]), linux_png)
+
+        self.assertEqual(self.copy(linux_png, "image/png").returncode, 0)
+        self.assertEqual(frame(5), relayed)
 
         process.stdin.close()
         process.wait(timeout=10)
