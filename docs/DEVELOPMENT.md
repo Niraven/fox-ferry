@@ -89,6 +89,9 @@ uv run --with 'mcp>=2,<3' python /absolute/path/to/script/handoff-fox-jobs.py us
 
 ## Manual hardware checks
 
+- With the Mac menu closed, drop an empty folder onto the fox. The menu should stay closed. Open it and verify the rejection remains readable after the connection check would normally finish. Repeat with Quick Actions. Switch apps and verify the panel disappears.
+- On Hyprland, check that `hyprctl devices` lists `hl-virtual-keyboard-waynergy`. A generic virtual keyboard name will not match the per-device repeat rule. With Waynergy active, check the Wayland `repeat_info` event for 25 repeats per second and a 550 ms delay, then reconnect and check again. Confirm the local keyboard keeps its own settings.
+
 Five programs under `script/` need a live Linux host and a real pasteboard, so CI does not build or run them. They are what produced the evidence lines in `docs/SUPPORT.md`, and they are the fastest way to re-record a cell after changing the transport, the transfer path, or pairing.
 
 Fixtures differ per program, and every check leaves state behind, so start each from a fresh account. `PairingChecks first-pair` wants a headless login with no `gliff-server` and no Wayland clipboard tools: it asserts the freshly installed receiver reports `needsGliff` and `clipboardAvailable == false`, so pairing from a graphical desktop aborts it right after installation. `PeerChecks` with a config saves a project it never removes. The programs that open a desktop or share a clipboard need a graphical Wayland session, and the two clipboard checks leave their fixtures on that session's clipboard (`ClipboardChecks push` its Mac text, `AutomaticClipboardChecks` `Existing Linux selection` and then its own text), so run them in a disposable one.

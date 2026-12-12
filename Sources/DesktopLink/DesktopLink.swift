@@ -362,6 +362,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
     private var refreshLoop: Task<Void, Never>?
     private var observations = Set<AnyCancellable>()
     private var warning = false
+    private var unreadError = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         menuItem.autosaveName = "DesktopLinkFox"
@@ -427,6 +428,10 @@ final class LinkController: NSObject, NSApplicationDelegate {
         }.store(in: &observations)
         workbenchModel.$receivingPeer.removeDuplicates().sink { [weak self] address in
             self?.startInbox(for: address)
+        }.store(in: &observations)
+        workbenchModel.$error.sink { [weak self] error in
+            guard let self else { return }
+            self.unreadError = error != nil && !self.popover.isShown && self.quickWindow?.isVisible != true
         }.store(in: &observations)
         model.$activity.combineLatest(workbenchModel.$error)
             .map { activity, error in activity?.needsAttention == true || error != nil }
@@ -539,6 +544,16 @@ final class LinkController: NSObject, NSApplicationDelegate {
         quickWindow?.orderOut(nil)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         Task { await model.loadActivity() }
+        preparePanel()
+    }
+
+    private func preparePanel() {
+        // Prewarming clears the last action's error. Show a background failure
+        // once before the next automatic refresh, even if it has no receipt.
+        if unreadError {
+            unreadError = false
+            return
+        }
         Task { await workbenchModel.prewarm() }
     }
 
@@ -653,7 +668,7 @@ final class LinkController: NSObject, NSApplicationDelegate {
         }
         NSApp.activate()
         quickWindow?.makeKeyAndOrderFront(nil)
-        Task { await workbenchModel.prewarm() }
+        preparePanel()
     }
 
     private func redraw(lift: CGFloat = 0) {
