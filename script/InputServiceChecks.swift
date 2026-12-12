@@ -289,6 +289,22 @@ struct InputServiceChecks {
         precondition(InputService.deskflowLogURL(in: logHome).path == "/tmp/fox-ferry-out.log")
         writeAgent(["StandardOutPath": "relative.log"])
         precondition(InputService.deskflowLogURL(in: logHome).path == fallbackLog.path)
+
+        try! "accepted client connection\n".write(to: staleLog, atomically: true, encoding: .utf8)
+        let acceptedMarker = InputService.acceptanceMarker(log: staleLog)
+        precondition(acceptedMarker?.size == 27)
+        precondition(!InputService.acceptedSince(acceptedMarker!, log: staleLog))
+        try! "accepted client connection\nfailed to accept secure socket\n".write(
+            to: staleLog, atomically: true, encoding: .utf8)
+        precondition(!InputService.acceptedSince(acceptedMarker!, log: staleLog))
+        try! "accepted client connection\nfailed to accept secure socket\naccepted client connection\n".write(
+            to: staleLog, atomically: true, encoding: .utf8)
+        precondition(InputService.acceptedSince(acceptedMarker!, log: staleLog))
+        try! "".write(to: staleLog, atomically: true, encoding: .utf8)
+        let emptyMarker = InputService.acceptanceMarker(log: staleLog)
+        precondition(emptyMarker?.size == 0)
+        try! "accepted client connection\n".write(to: staleLog, atomically: true, encoding: .utf8)
+        precondition(InputService.acceptedSince(emptyMarker!, log: staleLog))
         try? FileManager.default.removeItem(at: staleDir)
 
         let healthy = CitadelActivity(reviews: 0, workspaceFreeGiB: 699)

@@ -144,6 +144,10 @@ enum SessionStaleness: Equatable, Sendable {
     var isStale: Bool { self == .stale }
 }
 
+struct DeskflowAcceptance: Equatable, Sendable {
+    let size: UInt64
+}
+
 struct CitadelActivity: Decodable, Equatable, Sendable {
     let reviews: Int?
     let workspaceFreeGiB: Int?
@@ -375,6 +379,28 @@ enum InputService {
             return .unknown("Deskflow’s launch log could not be read at \(url.path)")
         }
         return tailShowsStaleSession(data) ? .stale : .fresh
+    }
+
+    /// Snapshot the log length before asking Linux to restart. Success is only
+    /// claimed when the log grows with a fresh accepted-client line.
+    static func acceptanceMarker(log: URL? = nil) -> DeskflowAcceptance? {
+        let url = log ?? deskflowLogURL()
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber else { return nil }
+        return DeskflowAcceptance(size: size.uint64Value)
+    }
+
+    static func acceptedSince(_ marker: DeskflowAcceptance, log: URL? = nil) -> Bool {
+        let url = log ?? deskflowLogURL()
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = attributes[.size] as? NSNumber, size.uint64Value > marker.size,
+              let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard (try? handle.seek(toOffset: marker.size)) != nil,
+              let data = try? handle.readToEnd() else { return false }
+        return String(decoding: data, as: UTF8.self).contains("accepted client connection")
     }
 
     /// Read the launch agent so a renamed label, a login item, or a custom

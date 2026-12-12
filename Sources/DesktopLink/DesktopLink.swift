@@ -52,27 +52,49 @@ final class LinkModel: ObservableObject {
     /// the cooldown, the escalating backoff, and the Mac-side restart fallback.
     @discardableResult
     private func recoverInput(on address: String, manual: Bool) async -> Bool {
+        let marker = await Task.detached(priority: .utility) {
+            InputService.acceptanceMarker()
+        }.value
         beginReconnecting()
         let reconnected = await Task.detached(priority: .userInitiated) {
             InputService.reconnectLinux(on: address)
         }.value
+        var verified = false
+        if reconnected, let marker {
+            for _ in 0..<6 {
+                try? await Task.sleep(for: .milliseconds(700))
+                let accepted = await Task.detached(priority: .utility) {
+                    InputService.acceptedSince(marker)
+                }.value
+                if accepted {
+                    verified = true
+                    break
+                }
+            }
+        }
         let now = ProcessInfo.processInfo.systemUptime
-        if reconnected {
+        if reconnected, marker == nil {
+            nextInputRecovery = now + 60
+            message = "Reconnect requested; could not verify the new input session."
+            return false
+        }
+        if reconnected, verified {
             reconnectBackoff.reset()
             nextInputRecovery = now + 60
             message = manual ? nil : "Reconnected keyboard sharing."
-        } else {
-            if reconnectBackoff.canAttempt {
-                nextInputRecovery = now + reconnectBackoff.failed()
-            } else {
-                nextInputRecovery = .infinity
-            }
-            message = "Could not reconnect keyboard sharing."
-            // A half-open TCP pair survives the Linux restart; only a fresh
-            // Deskflow accept clears it.
-            await kickstartFallback()
+            return true
         }
-        return reconnected
+        if reconnectBackoff.canAttempt {
+            nextInputRecovery = now + reconnectBackoff.failed()
+        } else {
+            nextInputRecovery = .infinity
+        }
+        message = reconnected ? "Could not confirm a new input session."
+                              : "Could not reconnect keyboard sharing."
+        // A half-open TCP pair survives the Linux restart; only a fresh
+        // Deskflow accept clears it.
+        await kickstartFallback()
+        return false
     }
 
     /// Show the repair in the menu and pause clipboard sync while it runs.
@@ -102,6 +124,7 @@ final class LinkModel: ObservableObject {
     private func noteRecoveryUnavailable(_ reason: String) {
         guard loggedRecoveryUnavailable != reason else { return }
         loggedRecoveryUnavailable = reason
+        message = "Input recovery cannot read the Deskflow log. Use Reconnect keyboard sharing."
         Logger(subsystem: "io.github.niraven.handofffox", category: "Input")
             .info("Automatic input recovery is unavailable: \(reason)")
     }
