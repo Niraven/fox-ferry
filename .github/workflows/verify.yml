@@ -22,9 +22,21 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server
       - run: python3 -B -m unittest discover -s script -p 'test_*.py' -v
       - run: |
-          for installer in script/install_{peer,omarchy,hypr_hotkey}.sh script/verify_distro.sh; do
+          for installer in script/*.sh; do
             bash -n "$installer"
           done
+
+  waynergy:
+    name: Patched Waynergy client
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y meson ninja-build libwayland-dev wayland-protocols libxkbcommon-dev libtls-dev
+      - name: Build pinned source and test input without a desktop
+        run: HOME="$(mktemp -d)" bash script/check_waynergy_patch.sh --install
 
   macos:
     name: macOS app

@@ -29,6 +29,8 @@ PAGES = (
     ("VISION.md", "vision.html", "Vision"),
     ("docs/SETUP.md", "setup.html", "Setup"),
     ("docs/SUPPORT.md", "support.html", "Support matrix"),
+    ("docs/UPDATES.md", "updates.html", "Updates"),
+    ("docs/WAYNERGY.md", "waynergy.html", "Input recovery"),
     ("docs/DEVELOPMENT.md", "development.html", "Development"),
     ("docs/ARCHITECTURE.md", "architecture.html", "Architecture"),
     ("docs/PROTOCOL.md", "protocol.html", "Protocol"),

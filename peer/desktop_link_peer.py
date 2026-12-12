@@ -711,14 +711,18 @@ def stage_landed_file_clipboard(path):
         pass
 
 
-def graphical_environment():
+def graphical_environment(*, hyprland=False):
     env = os.environ.copy()
-    if not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY")) and shutil.which("systemctl"):
-        session = subprocess.run(["systemctl", "--user", "show-environment"],
+    missing = not (env.get("WAYLAND_DISPLAY") or env.get("DISPLAY"))
+    if (missing or (hyprland and not env.get("HYPRLAND_INSTANCE_SIGNATURE"))) and shutil.which("systemctl"):
+        env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+        session = subprocess.run(["systemctl", "--user", "show-environment"], env=env,
                                  capture_output=True, text=True, timeout=4, check=False)
         for line in session.stdout.splitlines():
             name, _, value = line.partition("=")
-            if name in {"WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"}:
+            if missing and name in {"WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"}:
+                env[name] = value
+            if hyprland and name == "HYPRLAND_INSTANCE_SIGNATURE" and not env.get(name):
                 env[name] = value
     return env
 
@@ -2280,7 +2284,7 @@ def reconnect_input():
 
 
 def input_geometry():
-    env = graphical_environment()
+    env = graphical_environment(hyprland=True)
     hyprctl = shutil.which("hyprctl", path=env.get("PATH"))
     if not hyprctl:
         raise RequestError("Hyprland monitor layout is unavailable.")

@@ -139,6 +139,22 @@ class InputGeometryTests(unittest.TestCase):
                 self.install_hyprctl(json.dumps(monitors))
                 self.assertEqual(self.request().get("error"), LAYOUT_ERROR)
 
+    def test_ssh_uses_the_user_session_hyprland_instance(self):
+        self.env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        self.env.pop("WAYLAND_DISPLAY", None)
+        self.env.pop("DISPLAY", None)
+        manager = self.bin / "systemctl"
+        manager.write_text("#!/bin/sh\necho HYPRLAND_INSTANCE_SIGNATURE=example\necho OTHER=private\n")
+        manager.chmod(0o755)
+        self.install_hyprctl('[{"x":0,"y":0,"width":1280,"height":720}]')
+        tool = self.bin / "hyprctl"
+        tool.write_text(tool.read_text().replace("sys.stdout.write(",
+                        "assert os.environ['HYPRLAND_INSTANCE_SIGNATURE'] == 'example'\n"
+                        "assert os.environ.get('OTHER') != 'private'\nsys.stdout.write("))
+        self.assertEqual(self.geometry(self.request())["width"], 1280)
+        self.env["DISPLAY"] = ":test"
+        self.assertEqual(self.geometry(self.request())["width"], 1280)
+
     def test_missing_hyprctl_is_a_request_error(self):
         reply = self.request()
         self.assertEqual(reply["ok"], False)
