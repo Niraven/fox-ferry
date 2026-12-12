@@ -90,6 +90,19 @@ exec "$REAL_GIT" "$@"''')
         self.assertFalse((self.home / ".config/autostart").exists())
         self.assertIn("current", self.update())
 
+    def test_idle_pairing_does_not_block_updates(self):
+        sessions = ("python3 .local/bin/desktop-link-peer\n"
+                    "ssh -T host .local/bin/desktop-link-peer --watch-clipboard\n"
+                    "ssh -N -R 127.0.0.1:24800:127.0.0.1:24800 host")
+        commands = self.home / "processes"
+        commands.write_text(sessions)
+        self.assertIn("current", self.update("check"))
+        for active in (" --download ticket", " --queue file sample", " --upload"):
+            commands.write_text(sessions + "\npython3 .local/bin/desktop-link-peer" + active)
+            self.assertIn("busy", self.update("check"))
+        commands.write_text(sessions + " -L 1234:localhost:80")
+        self.assertIn("busy", self.update("check"))
+
     def test_paused_busy_dirty_and_non_main_skip_before_fetch(self):
         self.update("pause")
         self.assertIn("paused", self.update())

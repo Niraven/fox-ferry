@@ -81,11 +81,15 @@ def idle(apply=False):
     if not commands:
         raise Deferred("cannot check for active sessions")
     for command in commands.splitlines():
-        receiver = re.search(r"(?:^|[/ ])(?:desktop-link-peer|desktop_link_peer\.py)(?: |$)", command)
+        # A paired Mac normally has a pending JSON poll, clipboard watcher,
+        # and reverse Deskflow tunnel open for the whole login session.
+        transfer = re.search(r"(?:^|[/ ])(?:desktop-link-peer|desktop_link_peer\.py) "
+                             r"--(?:upload(?:-ticket)?|download|queue)(?: |$)", command)
+        command = re.sub(r" -R ?(?:127\.0\.0\.1:)?24800:(?:localhost|127\.0\.0\.1):24800(?= |$)", "", command)
         desktop = re.search(r"(?:^|[/ ])(?:mac-gliff|gliff-server)(?: |$)|Fox Ferry Desktop\.app/", command)
         port = re.search(r"(?:^|[/ ])ssh (?:.* )?-[LR] ?\S+", command)
         app = apply and re.search(r"(?:^|[/ ])DesktopLink(?: |$)", command)
-        if desktop or port or app or (receiver and "--watch-clipboard" not in command):
+        if desktop or port or app or transfer:
             raise Deferred("busy with a handoff, desktop, port or running app")
 
 

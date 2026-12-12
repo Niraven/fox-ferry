@@ -654,8 +654,10 @@ def open_panel(start_hidden, show_handoff=False, shelf_side=None):
                             unretryable += 1
                             reason = f"{label}: Could not confirm that the file was queued."
                         except subprocess.TimeoutExpired:
-                            retryable.append(raw_path)
-                            reason = f"{label}: Could not confirm that the file was queued."
+                            # The receiver may already have published a ticket before
+                            # the reply was lost. Requeueing would create a duplicate.
+                            unretryable += 1
+                            reason = f"{label}: Check the Mac inbox before sending again."
                         except (ValueError, OSError, subprocess.SubprocessError) as error:
                             retryable.append(raw_path)
                             reason = f"{label}: {error}" if str(error) else f"Could not queue {label}."
