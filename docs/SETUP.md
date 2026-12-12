@@ -61,6 +61,8 @@ Cross the selected edge of the Mac desktop to move to Linux. Cross the opposite 
 
 On Omarchy, run `./script/install_hypr_hotkey.sh` to install or refresh the shortcut and shared keyboard settings. The Waynergy virtual keyboard waits 550 ms before repeating a held key at 25 characters per second. This gives delayed key releases time to arrive. The physical keyboard keeps its usual settings.
 
+If a short press still produces several letters, the [patched Waynergy client](DEVELOPMENT.md#waynergy-keyboard-checks) offers an optional typing mode. Set `tap_letters = true` before the first section of Waynergy’s `config.ini` and reconnect keyboard sharing. Each A–Z press sends a complete tap, including with Shift or Caps Lock. Double taps, navigation, Backspace and Control, Alt or Super shortcuts keep working. **Holding a letter for repeat or movement stops working** on the shared keyboard. Set `tap_letters = false` and reconnect to restore normal holds. The stock client and the shortcut installer alone do not provide this option.
+
 ### If mouse or keyboard sharing stops
 
 A live Waynergy client can keep a dead TLS session open, so the Fox can still say **Connected** while the pointer does nothing. Reconnect from either side.

@@ -1,8 +1,8 @@
 diff --git c/README.md w/README.md
-index 3a23134..2e3d192 100644
+index 3a23134..68e3d4e 100644
 --- c/README.md
 +++ w/README.md
-@@ -214,6 +214,15 @@ on my own systems) in `doc/xkb/keycodes/win`.
+@@ -214,6 +214,21 @@ on my own systems) in `doc/xkb/keycodes/win`.
  The same issue of keycodes applies here; see `doc/xkb/keycodes/mac` for
  a usable configuration.
  
@@ -14,6 +14,12 @@ index 3a23134..2e3d192 100644
 +those briefly created by `wtype`) are ignored in favor of a full XKB layout.
 +Existing explicit `[raw-keymap]` entries still apply after the preset. Unmapped
 +positions in the preset are ignored.
++
++Set `tap_letters = true` before the first INI section to send each plain
++A–Z press as a complete tap, even when its release is delayed. This disables
++holding letters for repeat or movement. Shift and Caps Lock still work.
++Control, Alt and Super combinations and non-letter keys retain normal holds.
++The default is false.
 +
  ###### Generating custom keycode sections
  
@@ -56,8 +62,20 @@ index 50ae28e..de9a501 100644
  
  	/* State data, used internall by client, initialized by uSynergyInit() */
  	enum uSynergyError 						m_lastError; /* last error code which may have triggered a lost connection */
+diff --git c/include/wayland.h w/include/wayland.h
+index 2e47d2f..14bf1dd 100644
+--- c/include/wayland.h
++++ w/include/wayland.h
+@@ -60,6 +60,7 @@ struct wlInput {
+ 	/* module-specific state */
+ 	void *state;
+ 	/* key state information*/
++	bool tap_letters;
+ 	int *key_press_state;
+ 	size_t key_press_state_len;
+ 	// keyboard layout handling
 diff --git c/meson.build w/meson.build
-index 56f3db6..9068267 100644
+index 56f3db6..9706a34 100644
 --- c/meson.build
 +++ w/meson.build
 @@ -9,6 +9,7 @@ src_c = files(
@@ -68,7 +86,7 @@ index 56f3db6..9068267 100644
    'src/wl_input_wlr.c',
    'src/wl_input_kde.c',
    'src/wl_input_uinput.c',
-@@ -40,6 +41,14 @@ endif
+@@ -40,6 +41,23 @@ endif
  subdir('protocol')
  subdir('include')
  
@@ -79,6 +97,15 @@ index 56f3db6..9068267 100644
 +  include_directories: include_directories('include'),
 +)
 +test('macos-keymap', macos_keymap_test)
++
++key_events_test = executable(
++  'test-key-events',
++  ['test/key_events.c', 'src/wl_input.c', 'src/macos_keymap.c',
++   'src/config.c', 'src/log.c', 'src/os.c'],
++  dependencies: [client_protos, wayland_client, xkbcommon],
++  include_directories: include_directories('include'),
++)
++test('key-events', key_events_test)
 +
  executable(
    'waynergy', 
@@ -350,7 +377,7 @@ index 7d91bcd..034856a 100644
  	ctx->kb_map = buf;
  	buf = NULL;
 diff --git c/src/wl_input.c w/src/wl_input.c
-index 8a245a6..95473ac 100644
+index 8a245a6..d310baa 100644
 --- c/src/wl_input.c
 +++ w/src/wl_input.c
 @@ -3,6 +3,7 @@
@@ -370,7 +397,7 @@ index 8a245a6..95473ac 100644
  	/* and second pass -- store any actually mappings, apply offset */
  	offset_on_explicit = configTryBool("raw-keymap/offset_on_explicit", true);
  	for (i = 0; i < count; ++i) {
-@@ -177,18 +180,36 @@ static void load_id_keymap(struct wlContext *ctx)
+@@ -177,19 +180,38 @@ static void load_id_keymap(struct wlContext *ctx)
  int wlKeySetConfigLayout(struct wlContext *ctx)
  {
  	int ret = 0;
@@ -415,9 +442,30 @@ index 8a245a6..95473ac 100644
 -	char *keymap_str = configTryStringFull("xkb_keymap", default_map);
 -	local_mod_init(ctx, keymap_str);
  	ret = !ctx->input.key_map(&ctx->input, keymap_str);
++	ctx->input.tap_letters = configTryBool("tap_letters", false);
  	ctx->input.key_press_state_len = 0;
  	load_raw_keymap(ctx);
-@@ -202,6 +223,14 @@ void wlKeyRaw(struct wlContext *ctx, int key, int state)
+ 	load_id_keymap(ctx);
+@@ -198,10 +220,33 @@ int wlKeySetConfigLayout(struct wlContext *ctx)
+ 	return ret;
+ }
+ 
++enum { KEY_UP_LOCAL, KEY_HELD_LOCAL, KEY_TAPPED_LOCAL };
++
++static bool tap_letter(struct wlInput *input, int key)
++{
++	struct xkb_state *state = input->xkb_state;
++	if (!input->tap_letters ||
++	    xkb_state_mod_name_is_active(state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) ||
++	    xkb_state_mod_name_is_active(state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) ||
++	    xkb_state_mod_name_is_active(state, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE))
++		return false;
++	xkb_keysym_t sym = xkb_state_key_get_one_sym(state, key);
++	return (sym >= XKB_KEY_a && sym <= XKB_KEY_z) ||
++	       (sym >= XKB_KEY_A && sym <= XKB_KEY_Z);
++}
++
+ void wlKeyRaw(struct wlContext *ctx, int key, int state)
  {
  	size_t i;
  
@@ -432,7 +480,39 @@ index 8a245a6..95473ac 100644
  	/* keep track of raw keystate size */
  	if (key >= ctx->input.key_press_state_len) {
  		logDbg("Resizing key press state array from %zu to %zu", ctx->input.key_press_state_len, key + 1);
-@@ -238,11 +267,11 @@ void wlKey(struct wlContext *ctx, int key, int id, int state)
+@@ -212,8 +257,12 @@ void wlKeyRaw(struct wlContext *ctx, int key, int state)
+ 		ctx->input.key_press_state_len = key + 1;
+ 	}
+ 
+-	if (!ctx->input.key_press_state[key] && !state) {
+-		logDbg("Superfluous release of raw key %d", key);
++	/* Filter duplicate transitions before touching XKB, including modifiers. */
++	int *pressed = &ctx->input.key_press_state[key];
++	if (!!*pressed == !!state)
++		return;
++	if (*pressed == KEY_TAPPED_LOCAL) {
++		*pressed = KEY_UP_LOCAL;
+ 		return;
+ 	}
+ 
+@@ -229,8 +278,15 @@ void wlKeyRaw(struct wlContext *ctx, int key, int state)
+ 	}
+ 
+ 	logDbg("Keycode: %d, state %d", key, state);
+-	ctx->input.key_press_state[key] += state ? 1 : -1;
++	*pressed = state ? KEY_HELD_LOCAL : KEY_UP_LOCAL;
+ 	ctx->input.key(&ctx->input, key, state);
++	/* Some clients repeat even when the keymap says not to. Complete
++	 * plain letter taps locally, but wait for the real up to re-arm. */
++	if (state && tap_letter(&ctx->input, key)) {
++		xkb_state_update_key(ctx->input.xkb_state, key, XKB_KEY_UP);
++		ctx->input.key(&ctx->input, key, 0);
++		*pressed = KEY_TAPPED_LOCAL;
++	}
+ }
+ 
+ 
+@@ -238,11 +294,11 @@ void wlKey(struct wlContext *ctx, int key, int id, int state)
  {
  	int oldkey = key;
  
@@ -446,7 +526,7 @@ index 8a245a6..95473ac 100644
  			logWarn("Key %d outside configured keymap, dropping", key);
  			return;
  		}
-@@ -251,8 +280,8 @@ void wlKey(struct wlContext *ctx, int key, int id, int state)
+@@ -251,8 +307,8 @@ void wlKey(struct wlContext *ctx, int key, int id, int state)
  			logDbg("Key %d remapped to %d", oldkey, key);
  		}
  	}
@@ -457,6 +537,18 @@ index 8a245a6..95473ac 100644
  		return;
  	}
  	wlKeyRaw(ctx, key, state);
+@@ -262,10 +318,8 @@ void wlKeyReleaseAll(struct wlContext *ctx)
+ {
+ 	size_t i;
+ 	for (i = 0; i < ctx->input.key_press_state_len; ++i) {
+-		while (ctx->input.key_press_state[i]) {
+-			logDbg("Release all: key %zd, pressed %d times", i, ctx->input.key_press_state[i]);
++		if (ctx->input.key_press_state[i])
+ 			wlKeyRaw(ctx, i, 0);
+-		}
+ 	}
+ }
+ 
 diff --git c/src/wl_input_wlr.c w/src/wl_input_wlr.c
 index 2dee4b2..efc8ff7 100644
 --- c/src/wl_input_wlr.c
@@ -479,6 +571,113 @@ index 2dee4b2..efc8ff7 100644
  	wlDisplayFlush(input->wl_ctx);
  }
  
+diff --git c/test/key_events.c w/test/key_events.c
+new file mode 100644
+index 0000000..d4e4622
+--- /dev/null
++++ w/test/key_events.c
+@@ -0,0 +1,101 @@
++#include "wayland.h"
++#include "macos_keymap.h"
++#include <assert.h>
++
++static int presses, releases;
++
++static void record(struct wlInput *input, int key, int down)
++{
++	(void)input;
++	(void)key;
++	if (down)
++		presses++;
++	else
++		releases++;
++}
++
++int main(void)
++{
++	struct wlContext ctx = {0};
++	struct wlInput *input = &ctx.input;
++	struct xkb_rule_names names = { .layout = "us" };
++	int buttons[256];
++	input->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
++	assert(input->xkb_ctx);
++	input->xkb_map = xkb_keymap_new_from_names(input->xkb_ctx, &names, 0);
++	assert(input->xkb_map);
++	input->xkb_state = xkb_state_new(input->xkb_map);
++	assert(input->xkb_state);
++	input->key = record;
++	input->key_count = sizeof(buttons) / sizeof(buttons[0]);
++	input->raw_keymap = buttons;
++	fill_macos_keymap(input->xkb_map, buttons, input->key_count);
++
++	/* A repeated down is not a second physical press. */
++	wlKey(&ctx, 1, 0, 1);
++	wlKey(&ctx, 1, 0, 1);
++	wlKey(&ctx, 1, 0, 0);
++	assert(presses == 1 && releases == 1);
++	assert(!input->key_press_state[buttons[1]]);
++	wlKey(&ctx, 1, 0, 0);
++	assert(releases == 1);
++
++	/* Two genuine taps must survive even with no time between them. */
++	for (int i = 0; i < 2; i++) {
++		wlKey(&ctx, 1, 0, 1);
++		wlKey(&ctx, 1, 0, 0);
++	}
++	assert(presses == 3 && releases == 3);
++
++	/* A duplicate Shift must not leave the next letter capitalized. */
++	wlKey(&ctx, 57, 0, 1);
++	wlKey(&ctx, 57, 0, 1);
++	assert(xkb_state_key_get_one_sym(input->xkb_state, buttons[1]) == XKB_KEY_A);
++	wlKey(&ctx, 57, 0, 0);
++	assert(xkb_state_key_get_one_sym(input->xkb_state, buttons[1]) == XKB_KEY_a);
++
++	/* Leaving the screen releases each held key exactly once. */
++	wlKey(&ctx, 57, 0, 1);
++	wlKey(&ctx, 1, 0, 1);
++	wlKey(&ctx, 1, 0, 1);
++	wlKeyReleaseAll(&ctx);
++	wlKeyReleaseAll(&ctx);
++	assert(presses == 6 && releases == 6);
++	assert(xkb_state_key_get_one_sym(input->xkb_state, buttons[1]) == XKB_KEY_a);
++	/* Even if the remote release stalls, a letter is already up locally.
++	 * The next press is legitimate only after the remote release. */
++	input->tap_letters = true;
++	wlKey(&ctx, 1, 0, 1);
++	assert(presses == 7 && releases == 7);
++	wlKey(&ctx, 1, 0, 1);
++	wlKey(&ctx, 1, 0, 0);
++	assert(presses == 7 && releases == 7);
++	wlKey(&ctx, 1, 0, 1);
++	wlKeyReleaseAll(&ctx);
++	assert(presses == 8 && releases == 8);
++
++	/* Control+A remains held. Releasing Control first cannot lose A-up. */
++	wlKey(&ctx, 63, 0, 1);
++	wlKey(&ctx, 1, 0, 1);
++	assert(presses == 10 && releases == 8);
++	wlKey(&ctx, 63, 0, 0);
++	wlKey(&ctx, 1, 0, 0);
++	assert(releases == 10);
++
++	/* Shift still capitalizes, and editing keys retain normal repeat. */
++	wlKey(&ctx, 57, 0, 1);
++	wlKey(&ctx, 1, 0, 1);
++	assert(presses == 12 && releases == 11);
++	wlKey(&ctx, 57, 0, 0);
++	wlKey(&ctx, 1, 0, 0);
++	wlKeyRaw(&ctx, xkb_keymap_key_by_name(input->xkb_map, "BKSP"), 1);
++	wlKeyRaw(&ctx, xkb_keymap_key_by_name(input->xkb_map, "LEFT"), 1);
++	assert(presses == 14 && releases == 12);
++	wlKeyReleaseAll(&ctx);
++	assert(releases == 14);
++	free(input->key_press_state);
++	xkb_state_unref(input->xkb_state);
++	xkb_keymap_unref(input->xkb_map);
++	xkb_context_unref(input->xkb_ctx);
++	return 0;
++}
 diff --git c/test/macos_keymap.c w/test/macos_keymap.c
 new file mode 100644
 index 0000000..639f35e

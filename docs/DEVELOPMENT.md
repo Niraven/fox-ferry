@@ -31,6 +31,12 @@ Use `./script/install_mac_gliff.sh --latest` to check for a new release. Review 
 
 The optional Waynergy Mac keymap is kept in `dependencies/waynergy-macos-keymap.patch`. Run `./script/check_waynergy_patch.sh` to check the pinned upstream revision. To try a newer revision, pass the path to a Waynergy checkout and the candidate Git ref. Apply the patch in a disposable checkout, run the upstream Meson tests, and verify Mac keyboard input before updating a working link. [Waynergy upstream](https://github.com/r-c-f/waynergy)
 
+### Waynergy keyboard checks
+
+In the patched checkout, run `meson setup build`, `meson compile -C build` and `meson test -C build --print-errorlogs`. The `key-events` test uses a mock output device to check duplicate presses, rapid double taps, modifier balance, release on exit, and the optional `tap_letters` setting. These checks send no input to the desktop.
+
+For an application check, use an isolated Wayland session and an empty text field. Compare a held letter, `bookkeeper`, Shift+A, and held Backspace with the option off and on. A delayed release should produce only one letter in tap mode. Check a shortcut with Control released before the letter. An application may repeat a key even when the XKB keymap disables repeat for that key.
+
 ## Input session recovery
 
 Mouse and keyboard sharing is Deskflow on the Mac and Waynergy on Linux, joined over the SSH `-R` forward to port 24800. The TCP pair can outlive the session inside it: when a TLS handshake fails, the previous connection can stay `ESTABLISHED`, so both ends still look connected and the Fox still reports **Connected** while the pointer does nothing. Only a fresh client connection clears that state, which is why recovery restarts the Linux client instead of retrying the old socket.
