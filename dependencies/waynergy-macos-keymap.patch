@@ -42,8 +42,20 @@ index 0000000..4517970
 +char *compile_default_keymap(void);
 +
 +#endif
+diff --git c/include/net.h w/include/net.h
+index 28a05ef..a5801c6 100644
+--- c/include/net.h
++++ w/include/net.h
+@@ -42,6 +42,7 @@ struct synNetContext {
+ 	bool tls;
+ 	bool tls_tofu;
+ 	struct tls *tls_ctx;
++	bool drain_tls; /* a successful read may leave decrypted bytes in libtls */
+ 	char *tls_hash;
+ 	char *host;
+ 	char *port;
 diff --git c/include/uSynergy.h w/include/uSynergy.h
-index 50ae28e..de9a501 100644
+index 50ae28e..9b54ed8 100644
 --- c/include/uSynergy.h
 +++ w/include/uSynergy.h
 @@ -308,6 +308,7 @@ by the application.
@@ -62,6 +74,25 @@ index 50ae28e..de9a501 100644
  
  	/* State data, used internall by client, initialized by uSynergyInit() */
  	enum uSynergyError 						m_lastError; /* last error code which may have triggered a lost connection */
+@@ -357,7 +359,9 @@ typedef struct uSynergyContext
+ 	bool 					m_infoCurrent; /* whether we've gotten an acknowledge from our information message */
+ 	bool 					m_resChanged; /* whether we've had a screen resolution change or not */
+ 	bool					m_isCaptured;									/* Is Synergy active (i.e. this client is receiving input messages?) */
+-	uint32_t						m_lastMessageTime;								/* Time at which last message was received */
++	bool m_supportsKeepAlive; /* Synergy 1.3 and later */
++	uint32_t m_lastHeartbeat, m_heartbeatTimeout; /* monotonic ms, zero timeout disables CALV */
++	uint32_t m_skipBytes; /* tail of an oversized frame */
+ 	uint32_t						m_sequenceNumber;								/* Packet sequence number */
+ 	uint8_t							m_receiveBuffer[USYNERGY_RECEIVE_BUFFER_SIZE];	/* Receive buffer */
+ 	int								m_receiveOfs;									/* Receive buffer offset */
+@@ -411,6 +415,7 @@ the callbacks it calls.
+ @param context	Context to be updated
+ **/
+ extern void		uSynergyUpdate(uSynergyContext *context);
++extern void uSynergyDisconnect(uSynergyContext *context, enum uSynergyError err);
+ 
+ 
+ 
 diff --git c/include/wayland.h w/include/wayland.h
 index 2e47d2f..14bf1dd 100644
 --- c/include/wayland.h
@@ -75,7 +106,7 @@ index 2e47d2f..14bf1dd 100644
  	size_t key_press_state_len;
  	// keyboard layout handling
 diff --git c/meson.build w/meson.build
-index 56f3db6..9706a34 100644
+index 56f3db6..b5a009c 100644
 --- c/meson.build
 +++ w/meson.build
 @@ -9,6 +9,7 @@ src_c = files(
@@ -86,7 +117,7 @@ index 56f3db6..9706a34 100644
    'src/wl_input_wlr.c',
    'src/wl_input_kde.c',
    'src/wl_input_uinput.c',
-@@ -40,6 +41,23 @@ endif
+@@ -40,6 +41,32 @@ endif
  subdir('protocol')
  subdir('include')
  
@@ -106,6 +137,15 @@ index 56f3db6..9706a34 100644
 +  include_directories: include_directories('include'),
 +)
 +test('key-events', key_events_test)
++
++session_test = executable(
++  'test-session',
++  ['test/session.c', 'src/net.c', 'src/uSynergy.c', 'src/ssp.c',
++   'src/config.c', 'src/log.c', 'src/os.c'],
++  dependencies: [client_protos, libtls, wayland_client, xkbcommon],
++  include_directories: include_directories('include'),
++)
++test('session', session_test, timeout: 5)
 +
  executable(
    'waynergy', 
@@ -316,33 +356,362 @@ index fa69944..c7ce0a1 100644
  	wlContext.on_output_update = man_geom ? NULL : wl_output_update_cb;
  	/* set up clipboard */
 diff --git c/src/net.c w/src/net.c
-index b446325..af9eb05 100644
+index b446325..930ffee 100644
 --- c/src/net.c
 +++ w/src/net.c
-@@ -320,6 +320,10 @@ bool synNetDisconnect(struct synNetContext *snet_ctx)
+@@ -41,19 +41,59 @@ static bool store_cert_hash(const char *host, const char *hash)
+ 	return ret;
+ }
+ 
++/* Use elapsed monotonic milliseconds so uint32_t clock wrap is harmless. */
++static int remaining(uSynergyContext *ctx, uint32_t start, uint32_t limit)
++{
++	uint32_t elapsed = ctx->m_getTimeFunc() - start;
++	return elapsed >= limit ? 0 : limit - elapsed;
++}
++
++static int session_remaining(uSynergyContext *ctx)
++{
++	if (!ctx->m_heartbeatTimeout)
++		return -1;
++	return remaining(ctx, ctx->m_lastHeartbeat, ctx->m_heartbeatTimeout);
++}
++
++/* Neither EINTR nor a TLS retry gets a fresh I/O budget. */
++static bool wait_io(struct synNetContext *net, short events, uint32_t start)
++{
++	struct pollfd fd = {.fd = net->fd, .events = events};
++	uSynergyContext *ctx = net->syn_ctx;
++	while (!sigHandleCheck()) {
++		int timeout = remaining(ctx, start, USYNERGY_IDLE_TIMEOUT);
++		int heartbeat = session_remaining(ctx);
++		if (ctx->m_connected && heartbeat >= 0 && heartbeat < timeout)
++			timeout = heartbeat;
++		if (!timeout)
++			return false;
++		int ret = poll(&fd, 1, timeout);
++		if (ret < 0 && errno == EINTR)
++			continue;
++		return ret > 0 && (fd.revents & events) && !(fd.revents & (POLLERR | POLLHUP | POLLNVAL));
++	}
++	return false;
++}
++
+ static bool syn_connect_setup(struct synNetContext *snet_ctx, struct addrinfo *ai)
+ {
+ 	struct tls_config *cfg;
+ 	const char *peer_hash;
+ 	char *cert_path;
+ 
+-	if ((snet_ctx->fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol)) == -1) {
++	uint32_t start = snet_ctx->syn_ctx->m_getTimeFunc();
++	if ((snet_ctx->fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, ai->ai_protocol)) == -1) {
+ 		logPErr("socket");
+ 		return false;
+ 	}
+ 	if (connect(snet_ctx->fd, ai->ai_addr, ai->ai_addrlen)) {
+-		logPErr("connect");
+-		return false;
++		int error;
++		socklen_t len = sizeof(error);
++		if (errno != EINPROGRESS || !wait_io(snet_ctx, POLLOUT, start) ||
++		    getsockopt(snet_ctx->fd, SOL_SOCKET, SO_ERROR, &error, &len) || error) {
++			logErr("Connection failed or timed out");
++			return false;
++		}
+ 	}
+ 	if (snet_ctx->tls) {
+ 		if (!(snet_ctx->tls_ctx = tls_client())) {
+@@ -67,6 +107,7 @@ static bool syn_connect_setup(struct synNetContext *snet_ctx, struct addrinfo *a
+ 		/* figure out certificate hash business */
+ 		if (!(snet_ctx->tls_hash = load_cert_hash(snet_ctx->host))) {
+ 			if (!snet_ctx->tls_tofu) {
++				tls_config_free(cfg);
+ 				logErr("No certificate hash available");
+ 				return false;
+ 			}
+@@ -103,9 +144,13 @@ static bool syn_connect_setup(struct synNetContext *snet_ctx, struct addrinfo *a
+ 			logErr("tls_connect error: %s", tls_error(snet_ctx->tls_ctx));
+ 			return false;
+ 		}
+-		if (tls_handshake(snet_ctx->tls_ctx)) {
+-			logErr("tls_handshake error: %s", tls_error(snet_ctx->tls_ctx));
+-			return false;
++		int ret;
++		while ((ret = tls_handshake(snet_ctx->tls_ctx)) != 0) {
++			if ((ret != TLS_WANT_POLLIN && ret != TLS_WANT_POLLOUT) ||
++			    !wait_io(snet_ctx, ret == TLS_WANT_POLLIN ? POLLIN : POLLOUT, start)) {
++				logErr("TLS handshake failed or timed out");
++				return false;
++			}
+ 		}
+ 		if (!(peer_hash = tls_peer_cert_hash(snet_ctx->tls_ctx))) {
+ 			logErr("Server provided no certificate");
+@@ -138,7 +183,6 @@ static bool syn_connect(uSynergyCookie cookie)
+ 	int gai_ret;
+ 	struct addrinfo *hostinfo, *h;
+ 	struct synNetContext *snet_ctx = cookie;
+-	uSynergyContext *syn_ctx = snet_ctx->syn_ctx;
+ 	logInfo("Going to connect to %s at port %s", snet_ctx->host, snet_ctx->port);
+ 	struct addrinfo hints = {
+ 		.ai_family = AF_UNSPEC,
+@@ -155,13 +199,10 @@ static bool syn_connect(uSynergyCookie cookie)
+ 	}
+ 	synNetDisconnect(snet_ctx);
+ 	for (h = hostinfo; h; h = h->ai_next) {
+-		/* catch connection timeouts */
+-		alarm(USYNERGY_IDLE_TIMEOUT/1000);
++		if (sigHandleCheck())
++			break;
+ 		ret = syn_connect_setup(snet_ctx, h);
+-		alarm(0);
+-
+ 		if (ret) {
+-			syn_ctx->m_lastMessageTime = syn_ctx->m_getTimeFunc();
+ 			break;
+ 		} else {
+ 			/* it didn't work, so we aren't strictly connected...
+@@ -173,31 +214,38 @@ static bool syn_connect(uSynergyCookie cookie)
+ 	freeaddrinfo(hostinfo);
+ 	return ret;
+ }
+-static bool tls_write_full(struct tls *ctx, const unsigned char *buf, size_t len)
++static bool syn_send(uSynergyCookie cookie, const uint8_t *buf, int len)
+ {
+-	while (len) {
+-		ssize_t ret;
+-		ret = tls_write(ctx, buf, len);
+-		if (ret == TLS_WANT_POLLIN || ret == TLS_WANT_POLLOUT) {
++	struct synNetContext *net = cookie;
++	uSynergyContext *ctx = net->syn_ctx;
++	uint32_t start = ctx->m_getTimeFunc();
++	while (len > 0) {
++		if (sigHandleCheck() || !remaining(ctx, start, USYNERGY_IDLE_TIMEOUT) ||
++		    !session_remaining(ctx))
++			return false;
++		ssize_t n = net->tls_ctx ? tls_write(net->tls_ctx, buf, len) : write(net->fd, buf, len);
++		if (n > 0) {
++			buf += n;
++			len -= n;
+ 			continue;
+ 		}
+-		if (ret == -1) {
+-			logErr("tls_write failed: %s", tls_error(ctx));
++		short events = POLLOUT;
++		if (net->tls_ctx) {
++			if (n == TLS_WANT_POLLIN)
++				events = POLLIN;
++			else if (n != TLS_WANT_POLLOUT)
++				return false;
++		} else if (n < 0 && errno == EINTR) {
++			continue;
++		} else if (!n || (errno != EAGAIN && errno != EWOULDBLOCK)) {
+ 			return false;
+ 		}
+-		buf += ret;
+-		len -= ret;
++		if (!wait_io(net, events, start))
++			return false;
+ 	}
+ 	return true;
+ }
+ 
+-static bool syn_send(uSynergyCookie cookie, const uint8_t *buf, int len)
+-{
+-	struct synNetContext *snet_ctx = cookie;
+-	return snet_ctx->tls_ctx ?
+-		tls_write_full(snet_ctx->tls_ctx, buf, len) :
+-		write_full(snet_ctx->fd, buf, len, 0);
+-}
+ struct pollfd netPollFd[POLLFD_COUNT];
+ void netPollInit(void)
+ {
+@@ -208,67 +256,63 @@ void netPollInit(void)
+ }
+ void netPoll(struct synNetContext *snet_ctx, struct wlContext *wl_ctx)
+ {
+-	int ret;
+-	uSynergyContext *syn_ctx = snet_ctx->syn_ctx;
+-	if (snet_ctx->fd == -1) {
+-		logErr("INVALID FILE DESCRIPTOR for synergy context");
+-	}
+-	int wlfd = wlPrepareFd(wl_ctx);
+-	netPollFd[POLLFD_SYN].fd = snet_ctx->fd;
+-	netPollFd[POLLFD_WL].fd = wlfd;
++	uSynergyContext *ctx = snet_ctx->syn_ctx;
++	struct pollfd *fd = &netPollFd[POLLFD_SYN];
++	fd->fd = snet_ctx->fd;
++	netPollFd[POLLFD_WL].fd = wlPrepareFd(wl_ctx);
+ 	netPollFd[POLLFD_CLIP_MON].fd = clipMonitorFd;
+-	int nfd = syn_ctx->m_connected ? POLLFD_COUNT : 1;
+-	while ((ret = poll(netPollFd, nfd, USYNERGY_IDLE_TIMEOUT)) > 0) {
+-		sigHandleRun();
+-		if (netPollFd[POLLFD_SYN].revents & POLLIN) {
+-			uSynergyUpdate(syn_ctx);
+-		}
+-		if ((syn_ctx->m_getTimeFunc() - syn_ctx->m_lastMessageTime) > USYNERGY_IDLE_TIMEOUT) {
+-			logErr("Synergy timeout encountered -- disconnecting");
+-			synNetDisconnect(snet_ctx);
+-			return;
+-		}
+-		sigHandleRun();
+-		/* ignore everything else until synergy is ready */
+-		if (syn_ctx->m_connected) {
+-			wlPollProc(wl_ctx, netPollFd[POLLFD_WL].revents);
+-			sigHandleRun();
+-			clipMonitorPollProc(&netPollFd[POLLFD_CLIP_MON]);
+-			sigHandleRun();
+-			for (int i = POLLFD_CLIP_UPDATER; i < POLLFD_COUNT; ++i) {
+-				clipMonitorPollProc(netPollFd + i);
+-				sigHandleRun();
+-			}
+-		}
+-		nfd = syn_ctx->m_connected ? POLLFD_COUNT : 1;
+-	}
+-	if (!ret) {
+-		logErr("Poll timeout encountered -- disconnecting synergy");
+-		synNetDisconnect(snet_ctx);
+-	}
++	int timeout = session_remaining(ctx);
++	int ret = poll(netPollFd, POLLFD_COUNT, snet_ctx->drain_tls ? 0 : timeout);
+ 	sigHandleRun();
++	if (ret < 0 && errno == EINTR)
++		return;
++	if (ret < 0 || (fd->revents & (POLLERR | POLLHUP | POLLNVAL))) {
++		logErr("Synergy socket closed or failed");
++		goto disconnect;
++	}
++	if ((!ret && !snet_ctx->drain_tls) || !session_remaining(ctx)) {
++		logErr("Synergy heartbeat timed out");
++		goto disconnect;
++	}
++	if ((fd->revents & fd->events) || snet_ctx->drain_tls)
++		uSynergyUpdate(ctx);
++	sigHandleRun();
++	if (!ctx->m_connected)
++		goto disconnect;
++	wlPollProc(wl_ctx, netPollFd[POLLFD_WL].revents);
++	sigHandleRun();
++	for (int i = POLLFD_CLIP_MON; i < POLLFD_COUNT && ctx->m_connected; ++i) {
++		clipMonitorPollProc(netPollFd + i);
++		sigHandleRun();
++	}
++	if (ctx->m_connected)
++		return;
++disconnect:
++	synNetDisconnect(snet_ctx);
+ }
+ 
+-
+-
+ static bool syn_recv(uSynergyCookie cookie, uint8_t *buf, int max_len, int *out_len)
+ {
+-	struct synNetContext *snet_ctx = cookie;
+-	alarm(USYNERGY_IDLE_TIMEOUT/1000);
+-	if (snet_ctx->tls_ctx) {
+-		do {
+-			*out_len = tls_read(snet_ctx->tls_ctx, buf, max_len);
+-		} while (*out_len == TLS_WANT_POLLIN || *out_len == TLS_WANT_POLLOUT);
++	struct synNetContext *net = cookie;
++	struct pollfd *fd = &netPollFd[POLLFD_SYN];
++	fd->events = POLLIN;
++	if (net->tls_ctx) {
++		*out_len = tls_read(net->tls_ctx, buf, max_len);
++		net->drain_tls = *out_len > 0;
++		if (*out_len == TLS_WANT_POLLIN || *out_len == TLS_WANT_POLLOUT) {
++			if (*out_len == TLS_WANT_POLLOUT)
++				fd->events = POLLOUT;
++			*out_len = 0;
++			return true;
++		}
+ 	} else {
+-		*out_len = read(snet_ctx->fd, buf, max_len);
++		*out_len = read(net->fd, buf, max_len);
++		if (*out_len < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
++			*out_len = 0;
++			return true;
++		}
+ 	}
+-	alarm(0);
+-	if (*out_len < 1) {
+-		logErr("Synergy receive timed out");
+-		snet_ctx->syn_ctx->m_lastError = USYNERGY_ERROR_TIMEOUT;
+-		return false;
+-	}
+-	return true;
++	return *out_len > 0;
+ }
+ 
+ static void syn_sleep(uSynergyCookie cookie, int ms)
+@@ -292,6 +336,7 @@ bool synNetInit(struct synNetContext *snet_ctx, uSynergyContext *context, const
+ 	snet_ctx->port = xstrdup(port);
+ 	snet_ctx->syn_ctx = context;
+ 	snet_ctx->fd = -1;
++	snet_ctx->drain_tls = false;
+ 	snet_ctx->tls = tls;
+ 	snet_ctx->tls_tofu = tofu;
+ 	context->m_connectFunc = syn_connect;
+@@ -308,9 +353,8 @@ bool synNetDisconnect(struct synNetContext *snet_ctx)
+ 	if (snet_ctx->fd == -1)
+ 		return false;
+ 	if (snet_ctx->tls_ctx) {
+-		if (tls_close(snet_ctx->tls_ctx)) {
+-			logErr("tls_close error: %s", snet_ctx->tls_ctx);
+-		}
++		/* Best effort only: never wait for a dead peer's close_notify. */
++		tls_close(snet_ctx->tls_ctx);
+ 		free(snet_ctx->tls_hash);
+ 		snet_ctx->tls_hash = NULL;
+ 		tls_free(snet_ctx->tls_ctx);
+@@ -319,7 +363,10 @@ bool synNetDisconnect(struct synNetContext *snet_ctx)
+ 	shutdown(snet_ctx->fd, SHUT_RDWR);
  	close(snet_ctx->fd);
  	snet_ctx->fd = -1;
- 	snet_ctx->syn_ctx->m_connected = false;
-+	snet_ctx->syn_ctx->m_isCaptured = false;
-+	if (snet_ctx->syn_ctx->m_disconnectCallback != NULL) {
-+		snet_ctx->syn_ctx->m_disconnectCallback(snet_ctx->syn_ctx->m_cookie);
-+	}
+-	snet_ctx->syn_ctx->m_connected = false;
++	snet_ctx->drain_tls = false;
++	netPollFd[POLLFD_SYN].events = POLLIN;
++	if (snet_ctx->syn_ctx->m_connected)
++		uSynergyDisconnect(snet_ctx->syn_ctx, USYNERGY_ERROR_TIMEOUT);
  	return true;
  }
  
 diff --git c/src/uSynergy.c w/src/uSynergy.c
-index 8c3da08..6eaf8f6 100644
+index 8c3da08..e2a103b 100644
 --- c/src/uSynergy.c
 +++ w/src/uSynergy.c
-@@ -131,6 +131,7 @@ static bool sAddUInt32(uSynergyContext *context, uint32_t value)
+@@ -46,13 +46,9 @@ freely, subject to the following restrictions:
+ /**
+ @brief Read 32 bit integer in network byte order and convert to native byte order
  **/
- static void sSetDisconnected(uSynergyContext *context, enum uSynergyError err)
+-static int32_t sNetToNative32(const unsigned char *value)
++static uint32_t sNetToNative32(const unsigned char *value)
+ {
+-#ifdef USYNERGY_LITTLE_ENDIAN
+-	return value[3] | (value[2] << 8) | (value[1] << 16) | (value[0] << 24);
+-#else
+-	return value[0] | (value[1] << 8) | (value[2] << 16) | (value[3] << 24);
+-#endif
++	return ((uint32_t)value[0] << 24) | (value[1] << 16) | (value[2] << 8) | value[3];
+ }
+ 
+ 
+@@ -129,15 +125,23 @@ static bool sAddUInt32(uSynergyContext *context, uint32_t value)
+ /**
+ @brief Mark context as being disconnected
+ **/
+-static void sSetDisconnected(uSynergyContext *context, enum uSynergyError err)
++void uSynergyDisconnect(uSynergyContext *context, enum uSynergyError err)
  {
 +	bool was_connected = context->m_connected || context->m_isCaptured;
  	context->m_connected		= false;
  	context->m_hasReceivedHello = false;
  	context->m_isCaptured		= false;
-@@ -138,6 +139,8 @@ static void sSetDisconnected(uSynergyContext *context, enum uSynergyError err)
+ 	context->m_receiveOfs = 0;
++	context->m_skipBytes = 0;
++	context->m_infoCurrent = false;
++	context->m_clipInStream[0] = context->m_clipInStream[1] = false;
++	context->m_clipGrabbed[0] = context->m_clipGrabbed[1] = false;
++	context->m_heartbeatTimeout = USYNERGY_IDLE_TIMEOUT;
  	context->m_replyCur			= context->m_replyBuffer + 4;
  	context->m_sequenceNumber	= 0;
  	context->m_lastError = err;
@@ -351,6 +720,283 @@ index 8c3da08..6eaf8f6 100644
  }
  
  /**
+@@ -160,6 +164,8 @@ static bool sSendReply(uSynergyContext *context)
+ 
+ 	// Reset reply buffer write pointer
+ 	context->m_replyCur = context->m_replyBuffer+4;
++	if (!ret)
++		uSynergyDisconnect(context, USYNERGY_ERROR_TIMEOUT);
+ 	return ret;
+ }
+ 
+@@ -263,7 +269,7 @@ void uSynergySendClipboard(uSynergyContext *context, int id, uint32_t len, const
+ 	      sAddString(context, buffer))) {
+ 		REPLY_ERROR();
+ 	}
+-	sSendReply(context);
++	if (!sSendReply(context)) return;
+ 	// Now we do the chunks.
+ 	for (pos = 0; pos < len; pos += chunk_len) {
+ 		chunk_len = ((len - pos) > max_length) ? max_length : len - pos;
+@@ -276,7 +282,7 @@ void uSynergySendClipboard(uSynergyContext *context, int id, uint32_t len, const
+ 		      sAddBin(context, chunk, chunk_len))) {
+ 			REPLY_ERROR();
+ 		}
+-		sSendReply(context);
++		if (!sSendReply(context)) return;
+ 	}
+ 	//And then we're done
+ 	if (!(sAddString(context, "DCLP") &&
+@@ -314,6 +320,24 @@ static char *sIsWelcome(struct sspBuf *msg)
+ }
+ 
+ 
++/* Reset the deadline only when the negotiated rate changes. */
++static void sSetHeartbeat(uSynergyContext *context, int32_t ms)
++{
++	if (!context->m_supportsKeepAlive)
++		return;
++	/* Three missed beats, with Waynergy's existing grace period. */
++	uint32_t timeout = 0;
++	if (ms > 0) {
++		timeout = ms > INT_MAX / 3 ? INT_MAX : 3 * ms;
++		if (timeout < USYNERGY_IDLE_TIMEOUT)
++			timeout = USYNERGY_IDLE_TIMEOUT;
++	}
++	if (timeout != context->m_heartbeatTimeout) {
++		context->m_lastHeartbeat = context->m_getTimeFunc();
++		context->m_heartbeatTimeout = timeout;
++	}
++}
++
+ /**
+ @brief Parse a single client message, update state, send callbacks and send replies
+ **/
+@@ -328,7 +352,8 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
+ 		//		kMsgHello			= "Synergy%2i%2i"
+ 		//		kMsgHelloBack		= "Synergy%2i%2i%s"
+ 		uint16_t server_major, server_minor;
+-		if (!(sspNetU16(msg, &server_major) && sspNetU16(msg, &server_minor))) {
++		if (context->m_hasReceivedHello || !(sspNetU16(msg, &server_major) &&
++		    sspNetU16(msg, &server_minor)) || msg->pos != msg->len) {
+ 			PARSE_ERROR();
+ 		}
+ 		logInfo("Server is %s %" PRIu16 ".%" PRIu16, imp, server_major, server_minor);
+@@ -348,7 +373,6 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
+ 		{
+ 			// Send reply failed, let's try to reconnect
+ 			logErr("SendReply failed, trying to reconnect in a second");
+-			context->m_connected = false;
+ 			context->m_sleepFunc(context->m_cookie, 1000);
+ 		}
+ 		else
+@@ -356,6 +380,10 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
+ 			// Let's assume we're connected
+ 			logInfo("Connected as client \"%s\"", context->m_clientName);
+ 			context->m_hasReceivedHello = true;
++			context->m_lastHeartbeat = context->m_getTimeFunc();
++			context->m_supportsKeepAlive = server_major > 1 || (server_major == 1 && server_minor >= 3);
++			if (!context->m_supportsKeepAlive)
++				context->m_heartbeatTimeout = 0;
+ 			context->m_implementation = imp;
+ 		}
+ 		return;
+@@ -391,8 +419,8 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
+ 	}
+ 	else if (!strcmp(pkt_id, "CROP"))
+ 	{
+-		// Do nothing?
+-		//		kMsgCResetOptions	= "CROP"
++		if (context->m_hasReceivedHello && msg->pos == msg->len)
++			sSetHeartbeat(context, 3000);
+ 		return;
+ 	}
+ 	else if (!strcmp(pkt_id, "CINN"))
+@@ -421,6 +449,8 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
+ 		for (int id = 0; id < 2; ++id) {
+ 			if (context->m_clipGrabbed[id]) {
+ 				uSynergySendClipboard(context, id, context->m_clipPos[id], context->m_clipBuf[id]);
++				if (!context->m_connected)
++					return;
+ 				context->m_clipGrabbed[id] = false;
+ 			}
+ 		}
+@@ -565,18 +595,32 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
+ 	}
+ 	else if (!strcmp(pkt_id, "DSOP"))
+ 	{
+-		// Set options
+-		//		kMsgDSetOptions		= "DSOP%4I"
++		/* DSOP is a count of 32-bit words, then option/value pairs. */
++		uint32_t words;
++		if (!context->m_hasReceivedHello || !sspNetU32(msg, &words) ||
++		    words % 2 || words * 4ULL != msg->len - msg->pos)
++			PARSE_ERROR();
++		while (words) {
++			char option[4];
++			int32_t ms;
++			if (!sspMemMove(option, msg, 4) || !sspNet32(msg, &ms))
++				PARSE_ERROR();
++			if (!memcmp(option, "HART", 4))
++				sSetHeartbeat(context, ms);
++			words -= 2;
++		}
+ 	}
+ 	else if (!strcmp(pkt_id, "CALV"))
+ 	{
+ 		// Keepalive, reply with CALV and then CNOP
+ 		//		kMsgCKeepAlive		= "CALV"
+-		logDbg("Got CALV");
++		if (!context->m_hasReceivedHello || msg->pos != msg->len)
++			PARSE_ERROR();
++		context->m_lastHeartbeat = context->m_getTimeFunc();
+ 		if (!sAddString(context, "CALV")) {
+ 			REPLY_ERROR();
+ 		}
+-		sSendReply(context);
++		if (!sSendReply(context)) return;
+ 		// now reply with CNOP
+ 	}
+ 	else if (!strcmp(pkt_id, "CCLP"))
+@@ -673,17 +717,17 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
+ 	}
+ 	else if (!strcmp(pkt_id, "CBYE")) {
+ 		logInfo("Server disconnected");
+-		sSetDisconnected(context, USYNERGY_ERROR_NONE);
++		uSynergyDisconnect(context, USYNERGY_ERROR_NONE);
+ 		return;
+ 	}
+ 	else if (!strcmp(pkt_id, "EBAD")) {
+ 		logErr("Protocol error");
+-		sSetDisconnected(context, USYNERGY_ERROR_EBAD);
++		uSynergyDisconnect(context, USYNERGY_ERROR_EBAD);
+ 		return;
+ 	}
+ 	else if (!strcmp(pkt_id, "EBSY")) {
+ 		logErr("Other screen already connected with our name");
+-		sSetDisconnected(context, USYNERGY_ERROR_EBSY);
++		uSynergyDisconnect(context, USYNERGY_ERROR_EBSY);
+ 		return;
+ 	}
+ 	else
+@@ -721,47 +765,31 @@ static void sProcessMessage(uSynergyContext *context, struct sspBuf *msg)
+ **/
+ static void sUpdateContext(uSynergyContext *context)
+ {
+-	/* Receive data (blocking) */
+ 	int receive_size = USYNERGY_RECEIVE_BUFFER_SIZE - context->m_receiveOfs;
+ 	int num_received = 0;
+-	uint32_t packlen = 0;
+-	if (context->m_receiveFunc(context->m_cookie, context->m_receiveBuffer + context->m_receiveOfs, receive_size, &num_received) == false)
+-	{
+-		/* Receive failed, let's try to reconnect */
+-		logErr("Receive failed (%d bytes asked, %d bytes received), trying to reconnect in a second", receive_size, num_received);
+-		/* The *only* way this can occur normally is with a timeout so that's what we assume*/
+-		sSetDisconnected(context, USYNERGY_ERROR_TIMEOUT);
++	if (context->m_skipBytes && context->m_skipBytes < receive_size)
++		receive_size = context->m_skipBytes;
++	if (!context->m_receiveFunc(context->m_cookie, context->m_receiveBuffer + context->m_receiveOfs,
++			receive_size, &num_received)) {
++		uSynergyDisconnect(context, USYNERGY_ERROR_TIMEOUT);
+ 		context->m_sleepFunc(context->m_cookie, 1000);
+ 		return;
+ 	}
+-	context->m_receiveOfs += num_received;
+-
+-	/*	If we didn't receive any data then we're probably still polling to get connected and
+-		therefore not getting any data back. To avoid overloading the system with a Synergy
+-		thread that would hammer on polling, we let it rest for a bit if there's no data. */
+-	if (num_received == 0)
+-		context->m_sleepFunc(context->m_cookie, 500);
+-
+-	/* Check for timeouts */
+-	if (context->m_hasReceivedHello)
+-	{
+-		uint32_t cur_time = context->m_getTimeFunc();
+-		if (num_received == 0)
+-		{
+-			/* Timeout after 2 secs of inactivity (we received no CALV) */
+-			if ((cur_time - context->m_lastMessageTime) > USYNERGY_IDLE_TIMEOUT)
+-				sSetDisconnected(context, USYNERGY_ERROR_TIMEOUT);
+-		}
+-		else
+-			context->m_lastMessageTime = cur_time;
++	if (context->m_skipBytes) {
++		context->m_skipBytes -= num_received;
++		return;
+ 	}
+-
+-	/* Eat packets */
+-	for (;;)
++	context->m_receiveOfs += num_received;
++	while (context->m_receiveOfs >= 4)
+ 	{
+-		/* Grab packet length and bail out if the packet goes beyond the end of the buffer */
+-		packlen = sNetToNative32(context->m_receiveBuffer);
+-		if (packlen+4 > context->m_receiveOfs)
++		uint32_t packlen = sNetToNative32(context->m_receiveBuffer);
++		if (packlen > USYNERGY_RECEIVE_BUFFER_SIZE - 4) {
++			/* Discard incrementally so a trickle cannot hold the event loop. */
++			context->m_skipBytes = packlen - (context->m_receiveOfs - 4);
++			context->m_receiveOfs = 0;
++			return;
++		}
++		if (packlen > context->m_receiveOfs - 4)
+ 			break;
+ 
+ 		/* Process message */
+@@ -781,34 +809,6 @@ static void sUpdateContext(uSynergyContext *context)
+ 		memmove(context->m_receiveBuffer, context->m_receiveBuffer+packlen+4, context->m_receiveOfs-packlen-4);
+ 		context->m_receiveOfs -= packlen+4;
+ 	}
+-
+-	/* Throw away over-sized packets */
+-	if (packlen > USYNERGY_RECEIVE_BUFFER_SIZE)
+-	{
+-		/* Oversized packet, ditch tail end */
+-		logWarn("Oversized packet: '%c%c%c%c' (length %d)", context->m_receiveBuffer[4], context->m_receiveBuffer[5], context->m_receiveBuffer[6], context->m_receiveBuffer[7], packlen);
+-		num_received = context->m_receiveOfs-4; // 4 bytes for the size field
+-		while (num_received != packlen)
+-		{
+-			int buffer_left = packlen - num_received;
+-			int to_receive = buffer_left < USYNERGY_RECEIVE_BUFFER_SIZE ? buffer_left : USYNERGY_RECEIVE_BUFFER_SIZE;
+-			int ditch_received = 0;
+-			if (context->m_receiveFunc(context->m_cookie, context->m_receiveBuffer, to_receive, &ditch_received) == false)
+-			{
+-				/* Receive failed, let's try to reconnect */
+-				logErr("Receive failed, trying to reconnect in a second");
+-				/* this only happens with timeout*/
+-				sSetDisconnected(context, USYNERGY_ERROR_TIMEOUT);
+-				context->m_sleepFunc(context->m_cookie, 1000);
+-				break;
+-			}
+-			else
+-			{
+-				num_received += ditch_received;
+-			}
+-		}
+-		context->m_receiveOfs = 0;
+-	}
+ }
+ 
+ 
+@@ -827,7 +827,7 @@ void uSynergyInit(uSynergyContext *context)
+ 	memset(context, 0, sizeof(uSynergyContext));
+ 
+ 	/* Initialize to default state */
+-	sSetDisconnected(context, USYNERGY_ERROR__INIT);
++	uSynergyDisconnect(context, USYNERGY_ERROR__INIT);
+ }
+ 
+ 
+@@ -852,6 +852,7 @@ void uSynergyUpdate(uSynergyContext *context)
+ 		}
+ 		if (context->m_connectFunc(context->m_cookie)) {
+ 			context->m_connected = true;
++			context->m_lastHeartbeat = context->m_getTimeFunc();
+ 		} else {
+ 			logErr("Connection attempt failed, trying to reconnect in a second");
+ 			context->m_sleepFunc(context->m_cookie, 1000);
 diff --git c/src/wayland.c w/src/wayland.c
 index 7d91bcd..034856a 100644
 --- c/src/wayland.c
@@ -741,4 +1387,167 @@ index 0000000..639f35e
 +	xkb_keymap_unref(keymap);
 +	xkb_context_unref(context);
 +	return 0;
++}
+diff --git c/test/session.c w/test/session.c
+new file mode 100644
+index 0000000..5e4f260
+--- /dev/null
++++ w/test/session.c
+@@ -0,0 +1,157 @@
++#include "net.h"
++#undef NDEBUG
++#include <assert.h>
++
++/* Exercise the real parser, poll loop and reconnect path without a display. */
++volatile sig_atomic_t sigDoExit, sigDoRestart;
++int clipMonitorFd = -1;
++void Exit(enum sigExitStatus status) { abort(); }
++void Restart(enum sigExitStatus status) { abort(); }
++void clipMonitorPollProc(struct pollfd *pfd) {}
++int wlPrepareFd(struct wlContext *ctx) { return -1; }
++void wlPollProc(struct wlContext *ctx, short events) {}
++
++static uSynergyContext client;
++static struct synNetContext net;
++static int listener, peer, disconnects;
++static uint32_t now = UINT32_MAX - 5000;
++static uint32_t clock_ms(void) { return now; }
++static void disconnected(uSynergyCookie cookie) { ++disconnects; }
++
++static void frame(const char *body, size_t size)
++{
++	uint32_t len = htonl(size);
++	char packet[128];
++	assert(size <= sizeof(packet) - 4);
++	memcpy(packet, &len, 4);
++	memcpy(packet + 4, body, size);
++	assert(write_full(peer, packet, size + 4, 0));
++	do {
++		netPoll(&net, NULL);
++	} while (client.m_receiveOfs);
++}
++
++static void expect(const char *code)
++{
++	uint32_t len;
++	char body[64];
++	assert(read_full(peer, &len, 4, 0));
++	len = ntohl(len);
++	assert(len >= strlen(code) && len <= sizeof(body));
++	assert(read_full(peer, body, len, 0));
++	assert(!memcmp(body, code, strlen(code)));
++	if (strlen(code) == 4)
++		assert(len == 4);
++}
++
++static void open_session(void)
++{
++	uSynergyUpdate(&client);
++	assert(client.m_connected);
++	peer = accept(listener, NULL, NULL);
++	assert(peer >= 0);
++	frame("Synergy\0\1\0\6", 11);
++	expect("Synergy");
++	assert(client.m_hasReceivedHello);
++}
++
++int main(void)
++{
++	struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
++	socklen_t len = sizeof(addr);
++	char port[8];
++	listener = socket(AF_INET, SOCK_STREAM, 0);
++	assert(listener >= 0);
++	assert(!bind(listener, (struct sockaddr *)&addr, len));
++	assert(!getsockname(listener, (struct sockaddr *)&addr, &len));
++	assert(!listen(listener, 1));
++	snprintf(port, sizeof(port), "%u", ntohs(addr.sin_port));
++	uSynergyInit(&client);
++	assert(synNetInit(&net, &client, "127.0.0.1", port, false, false));
++	client.m_getTimeFunc = clock_ms;
++	client.m_clientName = "test";
++	client.m_disconnectCallback = disconnected;
++	netPollInit();
++
++	/* No input events. Keep this session alive across multiple timeouts and clock wrap. */
++	open_session();
++	for (int i = 0; i < 8; ++i) {
++		now += 3000;
++		frame("CALV", 4);
++		expect("CALV");
++		expect("CNOP");
++	}
++
++	/* Unrelated frames, malformed CALV and a partial frame do not count. */
++	now += 9000;
++	frame("CIAK", 4);
++	frame("CALV!", 5);
++	assert(write_full(peer, "\0\0\0\4CA", 6, 0));
++	netPoll(&net, NULL);
++	now += 1001;
++	netPoll(&net, NULL);
++	assert(!client.m_connected && net.fd == -1 && disconnects == 1);
++	close(peer);
++
++	/* A clean new session actually handshakes. A 5s HART allows 15s. */
++	open_session();
++	frame("DSOP\0\0\0\2HART\0\0\x13\x88", 16);
++	expect("CNOP");
++	now += 12000;
++	frame("CALV", 4);
++	expect("CALV");
++	expect("CNOP");
++	now += 14980;
++	netPoll(&net, NULL); /* no traffic at all, only 20ms left to wait */
++	assert(!client.m_connected && net.fd == -1 && disconnects == 2);
++	close(peer);
++
++	/* Explicit disable permits idle. CROP restores the default from now. */
++	open_session();
++	frame("DSOP\0\0\0\2HART\0\0\0\0", 16);
++	expect("CNOP");
++	now += 60000;
++	frame("CROP", 4);
++	now += 3000;
++	frame("CALV", 4);
++	expect("CALV");
++	expect("CNOP");
++	now += 9000;
++	frame("DSOP\0\0\0\4HART\0\0\0\0", 16); /* truncated options */
++	now += 1000;
++	netPoll(&net, NULL);
++	assert(!client.m_connected && net.fd == -1 && disconnects == 3);
++	close(peer);
++
++	/* Never wait inside the oversized-frame discard loop. */
++	open_session();
++	assert(write_full(peer, "\0\1\0\0", 4, 0));
++	netPoll(&net, NULL);
++	now += 10000;
++	netPoll(&net, NULL);
++	assert(!client.m_connected && net.fd == -1 && disconnects == 4);
++	close(peer);
++	open_session();
++	frame("CBYE", 4);
++	assert(!client.m_connected && net.fd == -1 && disconnects == 5);
++	close(peer);
++	/* A full outbound queue must not trap a reply in a blocking write. */
++	int pair[2];
++	assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
++	net.fd = pair[0];
++	peer = pair[1];
++	client.m_connected = true;
++	client.m_lastHeartbeat = now;
++	frame("Synergy\0\1\0\6", 11);
++	expect("Synergy");
++	char padding[1024] = {0};
++	while (write(net.fd, padding, sizeof(padding)) > 0) {}
++	assert(errno == EAGAIN || errno == EWOULDBLOCK);
++	now += 9980;
++	frame("QINF", 4);
++	assert(!client.m_connected && net.fd == -1 && disconnects == 6);
++	close(peer);
++	close(listener);
++	free(net.host);
++	free(net.port);
 +}
