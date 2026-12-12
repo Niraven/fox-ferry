@@ -366,14 +366,52 @@ def remember_project(project_id):
             staged.unlink(missing_ok=True)
 
 
-def open_panel(start_hidden, show_handoff=False):
+def protected_typing(enabled=None):
+    """Read or set tap mode. Older receivers have no such action."""
+    payload = {"version": 1, "action": "input-typing"}
+    if enabled is not None:
+        payload["enabled"] = enabled
+    try:
+        result = peer_call(payload=payload)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if result.get("supported") is True and isinstance(result.get("enabled"), bool):
+        return result["enabled"]
+    return None
+
+
+def edge_monitor(monitors, side):
+    """Choose a physical outer edge, skipping internal seams and using logical pixels."""
+    def coordinate(monitor):
+        frame = monitor.get_geometry()
+        return -frame.x if side == "left" else frame.x + frame.width
+
+    return max(monitors, key=coordinate, default=None)
+
+
+def load_layer_shell(gi):
+    # gtk4-layer-shell must load before GTK so it can wrap the Wayland calls.
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    import ctypes
+    try:
+        gi.require_version("Gtk4LayerShell", "1.0")
+        ctypes.CDLL("libgtk4-layer-shell.so.0", mode=ctypes.RTLD_GLOBAL)
+        from gi.repository import Gtk4LayerShell
+        return Gtk4LayerShell
+    except (ImportError, ValueError, OSError):
+        return None
+
+
+def open_panel(start_hidden, show_handoff=False, shelf_side=None):
     os.environ.setdefault("GSK_RENDERER", "cairo")
     import gi
 
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
     gi.require_version("GdkPixbuf", "2.0")
-    from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
+    layer = load_layer_shell(gi)
+    from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
     app = Gtk.Application(application_id="io.github.niraven.handofffox")
 
@@ -394,47 +432,46 @@ def open_panel(start_hidden, show_handoff=False):
         window.add_css_class("desktop-link")
         style = Gtk.CssProvider()
         style.load_from_string("""
-            window.desktop-link {
-                background-color: #171021;
-                background-image: linear-gradient(140deg, #302044, #171021);
-                color: #f7efff;
-            }
+            window.desktop-link { border-radius: 20px; }
             window.desktop-link headerbar {
-                min-height: 0; padding: 8px 12px; background: transparent;
-                box-shadow: none; border: 0; color: #f7efff;
+                min-height: 0; padding: 10px 12px 4px; background: transparent;
+                box-shadow: none; border: 0;
             }
-            window.desktop-link button { min-height: 25px; padding: 3px 9px; border-radius: 9px; }
-            window.desktop-link label { font-size: 13px; }
-            window.desktop-link .fox-heading { font-weight: 700; font-size: 16px; }
-            window.desktop-link .fox-status { font-size: 11px; color: #d5c6e8; }
-            window.desktop-link .fox-status.connected { color: #b7ebd3; }
-            window.desktop-link .fox-status.paused { color: #ffc29b; }
-            window.desktop-link .fox-emblem {
-                min-width: 44px; min-height: 44px; background-color: #2e1f3b;
-                border: 1px solid rgba(250,164,102,.24); border-radius: 12px;
+            .desktop-link button, .desktop-link entry {
+                min-height: 28px; padding: 3px 10px; border-radius: 20px;
             }
-            window.desktop-link .fox-emblem:drop(active) {
-                border-color: #ffc29b; background-color: rgba(250,164,102,.29);
+            .desktop-link button.image-button { min-width: 28px; padding: 3px; }
+            .desktop-link .fox-heading { font-weight: 800; font-size: 1.2em; }
+            .desktop-link .fox-status, .desktop-link .fox-key { font-size: .9em; opacity: .8; }
+            .desktop-link .fox-status.connected { opacity: 1; }
+            .desktop-link .fox-emblem {
+                min-width: 50px; min-height: 50px; background-color: rgba(255,145,50,.17);
+                border: 1px solid rgba(249,134,38,.4); border-radius: 28px;
             }
-            window.desktop-link .fox-face { transition: transform 135ms ease-out; }
-            window.desktop-link .fox-face.perked { transform: rotate(-5deg); }
-            window.desktop-link .fox-face.hop { transform: translateY(-4px); }
-            window.desktop-link .fox-spark { background-color: #ffe8ad; }
-            window.desktop-link .fox-transfer-error { color: #ffc29b; }
-            window.desktop-link .fox-primary {
-                min-height: 35px; padding: 4px 12px; font-weight: 700;
-                background-image: linear-gradient(125deg, #dbc0ff, #c6a6f7);
-                color: #20142e; border: 1px solid #dec5ff;
+            .desktop-link .fox-face { transition: transform 135ms ease-out; }
+            .desktop-link .fox-face.perked { transform: rotate(-5deg); }
+            .desktop-link .fox-face.hop { transform: translateY(-4px); }
+            .desktop-link .fox-spark { background-color: #ff952e; }
+            .desktop-link .fox-primary, .desktop-link switch:checked {
+                background: #ff994a; color: #39200d; border: 1px solid rgba(145,62,10,.42);
+                text-shadow: none; box-shadow: none;
             }
-            window.desktop-link .fox-primary:hover {
-                background-image: linear-gradient(125deg, #e5d0ff, #d5baff);
+            .desktop-link .fox-primary { min-height: 32px; font-weight: 700; }
+            .desktop-link .fox-primary:hover { background: #ffac68; }
+            .desktop-link .fox-primary:active { background: #f58938; }
+            .desktop-link .fox-details, .desktop-link .fox-receipt {
+                padding: 9px 12px; background: alpha(currentColor, .055);
+                border-radius: 18px;
             }
-            window.desktop-link .fox-details {
-                padding: 9px; background-color: rgba(212,185,252,.075);
-                border: 1px solid rgba(212,185,252,.12); border-radius: 12px;
+            .desktop-link .fox-receipt { background: rgba(255,145,50,.14); }
+            .desktop-link .fox-transfer-error, .desktop-link .warning { font-weight: bold; }
+            .desktop-link .fox-key { font-family: monospace; }
+            .desktop-link:drop(active) .fox-emblem, .desktop-link .fox-shelf > box:drop(active) {
+                background: rgba(255,145,50,.32); border-color: #ff994a;
             }
-            window.desktop-link .fox-details .warning { color: #ffc29b; }
-            window.desktop-link .fox-key { font-family: monospace; color: #d9bfff; font-size: 11px; }
+            .desktop-link .fox-shelf {
+                border: 2px solid #ff994a; border-radius: 20px; padding: 12px;
+            }
         """)
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -451,7 +488,7 @@ def open_panel(start_hidden, show_handoff=False):
             except GLib.Error:
                 pass
         face = Gtk.Image.new_from_icon_name("io.github.niraven.handofffox")
-        face.set_pixel_size(27)
+        face.set_pixel_size(44)
         face.add_css_class("fox-face")
         emblem = Gtk.Overlay()
         emblem.set_child(face)
@@ -471,7 +508,7 @@ def open_panel(start_hidden, show_handoff=False):
             return Gtk.Settings.get_default().get_property("gtk-enable-animations")
 
         def update_fox():
-            active = fox["hover"] or fox["drag"]
+            active = fox["drag"] or (fox["hover"] and animations_enabled())
             if sprite := sprites.get(active, sprites.get(False)):
                 face.set_from_pixbuf(sprite)
             if active and animations_enabled():
@@ -504,73 +541,95 @@ def open_panel(start_hidden, show_handoff=False):
         emblem.add_controller(motion)
         update_fox()
         header.pack_start(emblem)
-        title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        destination = Gtk.Label(label="Mac")
+        title = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, valign=Gtk.Align.CENTER)
+        destination = Gtk.Label(label="Mac", xalign=0)
         destination.add_css_class("fox-heading")
         title.append(destination)
-        status = Gtk.Label(label="Checking link")
+        status = Gtk.Label(label="Checking link", xalign=0)
         status.add_css_class("fox-status")
         title.append(status)
-        drop_hint = Gtk.Label(label="Drop to send to Mac", visible=False)
-        drop_hint.add_css_class("fox-status")
-        title.append(drop_hint)
-        header.set_title_widget(title)
+        header.pack_start(title)
+        header.set_title_widget(Gtk.Box())
         action = Gtk.Button(icon_name="media-playback-pause-symbolic", tooltip_text="Pause input", sensitive=False)
         header.pack_end(action)
         reconnect = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Reconnect input", sensitive=False)
         header.pack_end(reconnect)
         window.set_titlebar(header)
 
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11, width_request=248)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, width_request=300)
         for edge in ("top", "bottom", "start", "end"):
-            getattr(card, f"set_margin_{edge}")(13)
-        handoff_button = Gtk.Button(label="Send to Mac…")
-        handoff_button.add_css_class("fox-primary")
-        handoff_button.set_tooltip_text("Send a file or link to Mac")
-        handoff_button.connect("clicked", lambda _: present_handoff())
-        card.append(handoff_button)
-        transfer_row = Gtk.Box(spacing=6, visible=False)
-        drop_feedback = Gtk.Label(xalign=0, wrap=True, max_width_chars=27, hexpand=True)
-        retry_file = Gtk.Button(label="Retry", visible=False, valign=Gtk.Align.CENTER)
-        transfer_row.append(drop_feedback)
-        transfer_row.append(retry_file)
+            getattr(card, f"set_margin_{edge}")(14)
+
+        send_actions = Gtk.Box(spacing=7, homogeneous=True)
+        for label, folder in (("Send file…", False), ("Send folder…", True)):
+            button = Gtk.Button(label=label)
+            button.add_css_class("fox-primary")
+            button.connect("clicked", lambda _, folder=folder: choose_file(window, folder=folder))
+            send_actions.append(button)
+        card.append(send_actions)
+        drop_hint = Gtk.Label(label="Or drop files and folders here")
+        drop_hint.add_css_class("fox-status")
+        card.append(drop_hint)
+        transfer = {"tickets": [], "queueing": False, "checking": False, "retry": None,
+                    "attempts": 0, "failed": False}
+        palette = None
+
+        def receipt_row():
+            row = Gtk.Box(spacing=6, visible=False)
+            row.add_css_class("fox-receipt")
+            row.message = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                                    max_width_chars=18, hexpand=True)
+            row.retry = Gtk.Button(visible=False, valign=Gtk.Align.CENTER)
+            row.retry.connect("clicked", lambda button: retry_or_check(button))
+            row.append(row.message)
+            row.append(row.retry)
+            return row
+
+        transfer_row = receipt_row()
         card.append(transfer_row)
-        transfer = {"tickets": [], "queueing": False, "checking": False, "retry": None, "attempts": 0}
 
         def show_drop_feedback(message, retry_paths=None, check_ticket=False):
             if isinstance(retry_paths, (str, Path)):
                 retry_paths = [retry_paths]
             transfer["retry"] = retry_paths
-            drop_feedback.set_label(message)
-            if retry_paths:
-                retry_file.set_label("Retry")
-                retry_file.set_visible(True)
-                drop_feedback.add_css_class("fox-transfer-error")
-            elif check_ticket:
-                retry_file.set_label("Check again")
-                retry_file.set_visible(True)
-                drop_feedback.add_css_class("fox-transfer-error")
-            else:
-                retry_file.set_visible(False)
-                drop_feedback.remove_css_class("fox-transfer-error")
-            transfer_row.set_visible(True)
+            rows = [transfer_row]
+            if palette:
+                rows.append(palette.receipt)
+            for row in rows:
+                row.message.set_label(message)
+                row.retry.set_label("Retry" if retry_paths else "Check again")
+                row.retry.set_visible(bool(retry_paths or check_ticket))
+                if retry_paths or check_ticket:
+                    row.message.add_css_class("fox-transfer-error")
+                else:
+                    row.message.remove_css_class("fox-transfer-error")
+                row.set_visible(True)
             return False
 
-        def report_queue(tickets, message, retry_paths=None):
+        def report_queue(tickets, message, retry_paths, failed):
             transfer.update(
                 tickets=append_tickets(transfer["tickets"], tickets),
-                queueing=False, attempts=0,
+                queueing=False, attempts=0, failed=failed,
             )
+            set_send_enabled(True)
             return show_drop_feedback(message, retry_paths)
 
         def queued_message(count):
             return "Queued for Mac" if count == 1 else f"Queued {count} items for Mac"
+
+        def set_send_enabled(enabled):
+            send_actions.set_sensitive(enabled)
+            shelf_row.set_sensitive(enabled)
+            if palette:
+                palette.send_row.set_sensitive(enabled)
+                palette.folder.set_sensitive(enabled)
 
         def queue_files(paths):
             if transfer["queueing"]:
                 return False
             # Leave ticket ids that are still awaiting delivery. A retry passes only the failed paths.
             transfer["queueing"] = True
+            set_send_enabled(False)
             show_drop_feedback("Preparing…" if len(paths) == 1 else f"Preparing {len(paths)} items…")
 
             def send():
@@ -611,21 +670,21 @@ def open_panel(start_hidden, show_handoff=False):
                     message = f"Queued {sent} of {len(paths)}. {reason or 'Retry the rest.'}"
                 else:
                     message = queued_message(sent)
-                GLib.idle_add(report_queue, tickets, message, retryable or None)
+                GLib.idle_add(report_queue, tickets, message, retryable or None, sent < len(paths))
 
             executor.submit(send)
             return True
 
         def drop_ended():
             fox["drag"] = False
-            drop_hint.set_visible(False)
+            drop_hint.set_label("Or drop files and folders here")
             update_fox()
 
         def drop_entered(*_):
             if transfer["queueing"]:
                 return Gdk.DragAction(0)
             fox["drag"] = True
-            drop_hint.set_visible(True)
+            drop_hint.set_label("Release to send to Mac")
             update_fox()
             return Gdk.DragAction.COPY
 
@@ -634,7 +693,10 @@ def open_panel(start_hidden, show_handoff=False):
             paths = [path for file in files.get_files() if (path := file.get_path())]
             if not paths:
                 return False
-            return queue_files(paths)
+            accepted = queue_files(paths)
+            if accepted and shelf is not None:
+                GLib.idle_add(close_shelf)
+            return accepted
 
         def apply_confirmation(ticket, result):
             transfer["checking"] = False
@@ -643,19 +705,22 @@ def open_panel(start_hidden, show_handoff=False):
             if result == "delivered":
                 transfer["tickets"].remove(ticket)
                 transfer["attempts"] = 0
-                if not transfer["tickets"] and not transfer["retry"]:
+                if not transfer["tickets"] and not transfer["failed"] and not transfer["queueing"]:
                     show_drop_feedback("Delivered to Mac")
                     celebrate()
             elif result == "unknown" or result is None:
                 transfer["attempts"] += 1
-                if transfer["attempts"] >= 5 and not transfer["retry"]:
+                if transfer["attempts"] >= 5 and not transfer["failed"] and not transfer["queueing"]:
                     show_drop_feedback("Delivery unconfirmed", check_ticket=True)
             else:
                 transfer["attempts"] = 0
             return False
 
         def check_delivery(*_, force=False):
-            if not transfer["tickets"] or transfer["checking"] or (not force and (not window.get_mapped() or transfer["attempts"] >= 5)):
+            visible = window.get_mapped() or (palette and palette.get_mapped())
+            if not transfer["tickets"] or transfer["checking"] or transfer["queueing"]:
+                return
+            if not force and (not visible or transfer["attempts"] >= 5):
                 return
             ticket = transfer["tickets"][0]
             transfer["checking"] = True
@@ -677,12 +742,14 @@ def open_panel(start_hidden, show_handoff=False):
                 show_drop_feedback("Checking delivery…")
                 check_delivery(force=True)
 
-        retry_file.connect("clicked", retry_or_check)
-        drop_target = Gtk.DropTarget.new(Gdk.FileList.__gtype__, Gdk.DragAction.COPY)
-        drop_target.connect("enter", drop_entered)
-        drop_target.connect("leave", lambda *_: drop_ended())
-        drop_target.connect("drop", drop_file)
-        emblem.add_controller(drop_target)
+        def accept_files(widget):
+            target = Gtk.DropTarget.new(Gdk.FileList.__gtype__, Gdk.DragAction.COPY)
+            target.connect("enter", drop_entered)
+            target.connect("leave", lambda *_: drop_ended())
+            target.connect("drop", drop_file)
+            widget.add_controller(target)
+
+        accept_files(window)
 
         def settle_fox(*_):
             fox["hover"] = False
@@ -693,9 +760,135 @@ def open_panel(start_hidden, show_handoff=False):
 
         window.connect("unmap", settle_fox)
         Gtk.Settings.get_default().connect("notify::gtk-enable-animations", settle_fox)
+
+        # Wayland routes drops through the pointer input region. Never keep a
+        # transparent hit target at the crossing. Map a small, visible shelf
+        # only on request, without focus, struts, pointer grabs or global hooks.
+        shelf = None
+        shelf_timer = 0
+        shelf_available = layer is not None and layer.is_supported()
+        shelf_row = Gtk.Box(spacing=7, visible=shelf_available)
+        shelf_button = Gtk.Button(label="Show edge shelf", hexpand=True,
+                                  tooltip_text="Open a drop target for 30 seconds")
+        side_button = Gtk.DropDown.new_from_strings(["Left edge", "Right edge"])
+        side_button.set_selected(1)
+        side_button.set_tooltip_text("Choose the Linux edge facing your Mac")
+        shelf_row.append(shelf_button)
+        shelf_row.append(side_button)
+        card.append(shelf_row)
+
+        def close_shelf(*_):
+            nonlocal shelf, shelf_timer
+            if shelf_timer:
+                GLib.source_remove(shelf_timer)
+                shelf_timer = 0
+            if shelf is not None:
+                shelf.destroy()
+                shelf = None
+            shelf_button.set_label("Show edge shelf")
+            side_button.set_sensitive(True)
+            drop_ended()
+            return False
+
+        def open_shelf(side):
+            nonlocal shelf, shelf_timer
+            if not shelf_available or transfer["queueing"]:
+                window.present()
+                return
+            monitor = edge_monitor(Gdk.Display.get_default().get_monitors(), side)
+            if monitor is None:
+                window.present()
+                return
+            close_shelf()
+            side_button.set_selected(0 if side == "left" else 1)
+            side_button.set_sensitive(False)
+            shelf_button.set_label("Hide edge shelf")
+            shelf = Gtk.Window(decorated=False, resizable=False, title="Send to Mac")
+            shelf.add_css_class("desktop-link")
+            layer.init_for_window(shelf)
+            layer.set_namespace(shelf, "fox-ferry-drop")
+            layer.set_layer(shelf, layer.Layer.OVERLAY)
+            layer.set_monitor(shelf, monitor)
+            layer.set_keyboard_mode(shelf, layer.KeyboardMode.NONE)
+            edge = layer.Edge.LEFT if side == "left" else layer.Edge.RIGHT
+            layer.set_anchor(shelf, edge, True)
+            layer.set_margin(shelf, edge, 16)
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            body.add_css_class("fox-shelf")
+            image = Gtk.Image.new_from_icon_name("folder-send-symbolic")
+            image.set_pixel_size(44)
+            if sprites.get(False):
+                image.set_from_pixbuf(sprites[False])
+            target = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            target.append(image)
+            target.append(Gtk.Label(label="Drop to Mac"))
+            body.append(target)
+            dismiss = Gtk.Button(label="Cancel")
+            dismiss.connect("clicked", close_shelf)
+            body.append(dismiss)
+            shelf.set_child(body)
+            accept_files(target)
+            shelf.set_visible(True)
+            shelf_timer = GLib.timeout_add_seconds(30, close_shelf)
+
+        shelf_button.connect("clicked", lambda _: close_shelf() if shelf else
+                             open_shelf("left" if side_button.get_selected() == 0 else "right"))
+        for side in ("left", "right"):
+            show_edge = Gio.SimpleAction.new("shelf-" + side, None)
+            show_edge.connect("activate", lambda *_, side=side: open_shelf(side))
+            application.add_action(show_edge)
+
+        handoff_button = Gtk.Button(label="More actions…", tooltip_text="Send a link, screenshot or desktop")
+        handoff_button.connect("clicked", lambda _: present_handoff())
+        card.append(handoff_button)
         details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         details.add_css_class("fox-details")
         card.append(details)
+        typing_row = Gtk.Box(spacing=8, visible=False)
+        typing_row.set_tooltip_text("Tap shared letters once per press. Holding A–Z will no longer repeat. "
+                                    "Changing this reconnects active sharing.")
+        typing_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
+        typing_text.append(Gtk.Label(label="Protected typing", xalign=0))
+        typing_hint = Gtk.Label(label="Held letters won’t repeat", xalign=0)
+        typing_hint.add_css_class("fox-status")
+        typing_text.append(typing_hint)
+        typing_row.append(typing_text)
+        typing_switch = Gtk.Switch(valign=Gtk.Align.CENTER, sensitive=False)
+        typing_switch.update_property([Gtk.AccessibleProperty.LABEL], ["Protected typing"])
+        typing_row.append(typing_switch)
+        details.append(typing_row)
+        typing_error = Gtk.Label(xalign=0, visible=False, wrap=True, max_width_chars=30)
+        details.append(typing_error)
+        typing_busy = False
+
+        def sync_typing(requested=None):
+            nonlocal typing_busy
+            if typing_busy:
+                return
+            typing_busy = True
+            typing_switch.set_sensitive(False)
+
+            def finish(enabled):
+                nonlocal typing_busy
+                if enabled is not None:
+                    typing_switch.set_active(enabled)
+                typing_row.set_visible(enabled is not None)
+                typing_switch.set_sensitive(enabled is not None)
+                failed = requested is not None and enabled != requested
+                typing_error.set_label("Couldn’t confirm typing mode. Reopen the card to check." if failed else "")
+                typing_error.set_visible(failed)
+                typing_busy = False
+                if requested is not None:
+                    update()
+                return False
+
+            def task():
+                GLib.idle_add(finish, protected_typing(requested))
+
+            executor.submit(task)
+
+        typing_switch.connect("notify::active", lambda switch, _: sync_typing(switch.get_active()))
+        window.connect("map", lambda *_: sync_typing())
         agents = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         values = []
         for name, target in zip(("Hermes", "Herdr", "Workspace"), SHORTCUTS):
@@ -721,7 +914,28 @@ def open_panel(start_hidden, show_handoff=False):
         details.append(hint)
         window.set_child(card)
 
-        palette = None
+        def choose_file(parent, folder=False, images_only=False):
+            action = Gtk.FileChooserAction.SELECT_FOLDER if folder else Gtk.FileChooserAction.OPEN
+            picker = Gtk.FileChooserNative.new("Send folder to Mac" if folder else "Send file to Mac",
+                                               parent, action, "Send", "Cancel")
+            parent.file_picker = picker
+            picker.set_select_multiple(True)
+            if images_only:
+                image_filter = Gtk.FileFilter()
+                image_filter.set_name("Images")
+                image_filter.add_mime_type("image/*")
+                picker.add_filter(image_filter)
+
+            def selected(dialog, answer):
+                if answer == Gtk.ResponseType.ACCEPT:
+                    paths = [path for item in dialog.get_files() if (path := item.get_path())]
+                    if paths:
+                        queue_files(paths)
+                dialog.destroy()
+                parent.file_picker = None
+
+            picker.connect("response", selected)
+            picker.show()
 
         def present_handoff():
             nonlocal palette
@@ -735,12 +949,18 @@ def open_panel(start_hidden, show_handoff=False):
             palette = Gtk.ApplicationWindow(application=application, title="Send to Mac · Fox Ferry",
                                             default_width=350, hide_on_close=True)
             palette.set_resizable(False)
+            palette.add_css_class("desktop-link")
+            palette_header = Gtk.HeaderBar()
+            palette_header.set_decoration_layout(":close")
+            palette_title = Gtk.Label(label="Send to Mac")
+            palette_title.add_css_class("fox-heading")
+            palette_header.set_title_widget(palette_title)
+            palette.set_titlebar(palette_header)
             panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
             for side in ("top", "bottom", "start", "end"):
                 getattr(panel, f"set_margin_{side}")(14)
             palette.set_child(panel)
             feedback = Gtk.Label(xalign=0, wrap=True)
-            panel.append(Gtk.Label(label="Send to Mac", xalign=0))
 
             def run_action(fn, success, result=None):
                 def work():
@@ -755,110 +975,31 @@ def open_panel(start_hidden, show_handoff=False):
                 executor.submit(work)
 
             desktop_on_mac = Gtk.Button(label="Show this desktop on Mac")
-            desktop_on_mac.add_css_class("suggested-action")
+            desktop_on_mac.add_css_class("fox-primary")
             desktop_on_mac.connect("clicked", lambda _: run_action(
                 lambda: peer_call("--queue", "desktop"), "Desktop queued for your Mac."
             ))
             panel.append(desktop_on_mac)
 
-            def queue_handoff_path(path):
-                def work():
-                    staging = None
-                    try:
-                        send_path, staging = prepare_drop_item(Path(path))
-                        answer = peer_call("--queue", "file", str(send_path),
-                                           timeout=queue_timeout_for(send_path))
-                    except (ValueError, KeyError, IndexError, OSError, subprocess.SubprocessError) as error:
-                        GLib.idle_add(feedback.set_label, str(error))
-                        return
-                    finally:
-                        if staging is not None:
-                            shutil.rmtree(staging, ignore_errors=True)
-                    try:
-                        ticket = answer["handoffs"][0]["id"]
-                    except (KeyError, IndexError, TypeError):
-                        GLib.idle_add(feedback.set_label, "Queued, but the delivery ticket was missing.")
-                        return
-                    GLib.idle_add(feedback.set_label, "Queued for Mac. Waiting for delivery…")
-
-                    def schedule(attempt):
-                        GLib.timeout_add_seconds(2, check, attempt)
-                        return False
-
-                    def check(attempt=0):
-                        def probe():
-                            try:
-                                result = peer_call(payload={"version": 1, "action": "mac-file-status",
-                                                            "project": ticket})
-                            except (ValueError, KeyError, OSError, subprocess.SubprocessError):
-                                GLib.idle_add(feedback.set_label, "Delivery unconfirmed.")
-                                return
-                            status = result.get("transferStatus")
-                            if status == "delivered":
-                                GLib.idle_add(feedback.set_label, "Delivered to Mac")
-                            elif status == "unknown":
-                                GLib.idle_add(feedback.set_label, "Delivery unconfirmed.")
-                            elif attempt >= 15:
-                                GLib.idle_add(feedback.set_label,
-                                              "Still queued; the Mac will receive it when it reconnects.")
-                            else:
-                                GLib.idle_add(schedule, attempt + 1)
-                        executor.submit(probe)
-
-                    GLib.timeout_add_seconds(2, check, 0)
-
-                executor.submit(work)
-
-            def choose_file(_button, images_only=False):
-                picker = Gtk.FileChooserNative.new("Send file to Mac", palette, Gtk.FileChooserAction.OPEN,
-                                                   "Send", "Cancel")
-                palette.file_picker = picker
-                if images_only:
-                    image_filter = Gtk.FileFilter()
-                    image_filter.set_name("Images")
-                    image_filter.add_mime_type("image/*")
-                    picker.add_filter(image_filter)
-
-                def selected(dialog, answer):
-                    if answer == Gtk.ResponseType.ACCEPT:
-                        chosen = dialog.get_file()
-                        path = chosen.get_path() if chosen else None
-                        if path:
-                            queue_handoff_path(path)
-                    dialog.destroy()
-                    palette.file_picker = None
-
-                picker.connect("response", selected)
-                picker.show()
-
-            def choose_folder(_button):
-                picker = Gtk.FileChooserNative.new("Send folder to Mac", palette,
-                                                   Gtk.FileChooserAction.SELECT_FOLDER, "Send", "Cancel")
-                palette.file_picker = picker
-
-                def selected(dialog, answer):
-                    if answer == Gtk.ResponseType.ACCEPT:
-                        chosen = dialog.get_file()
-                        path = chosen.get_path() if chosen else None
-                        if path:
-                            queue_handoff_path(path)
-                    dialog.destroy()
-                    palette.file_picker = None
-
-                picker.connect("response", selected)
-                picker.show()
-
             send_row = Gtk.Box(spacing=6)
             send = Gtk.Button(label="Send file…", hexpand=True)
-            send.connect("clicked", choose_file)
+            send.connect("clicked", lambda _: choose_file(palette))
             send_row.append(send)
             screenshot = Gtk.Button(label="Send screenshot…", hexpand=True)
-            screenshot.connect("clicked", lambda button: choose_file(button, images_only=True))
+            screenshot.connect("clicked", lambda _: choose_file(palette, images_only=True))
             send_row.append(screenshot)
             panel.append(send_row)
             folder = Gtk.Button(label="Send folder…")
-            folder.connect("clicked", choose_folder)
+            folder.connect("clicked", lambda _: choose_file(palette, folder=True))
             panel.append(folder)
+            palette.send_row = send_row
+            palette.folder = folder
+            set_send_enabled(not transfer["queueing"])
+            palette.receipt = receipt_row()
+            panel.append(palette.receipt)
+            if transfer_row.get_visible():
+                show_drop_feedback(transfer_row.message.get_label(), transfer["retry"],
+                                   transfer_row.retry.get_visible())
             link_row = Gtk.Box(spacing=5)
             link = Gtk.Entry(placeholder_text="https://…", hexpand=True)
             link_row.append(link)
@@ -1132,9 +1273,9 @@ def open_panel(start_hidden, show_handoff=False):
 
         def tick():
             now = time.monotonic()
+            check_delivery()
             if window.get_mapped():
                 update()
-                check_delivery()
             elif now - poll["last_hidden"] >= 30.0:
                 poll["last_hidden"] = now
                 update()
@@ -1147,7 +1288,9 @@ def open_panel(start_hidden, show_handoff=False):
         GLib.timeout_add_seconds(4, tick)
         GLib.timeout_add_seconds(120, load_activity)
         update()
-        if show_handoff:
+        if shelf_side:
+            open_shelf(shelf_side)
+        elif show_handoff:
             present_handoff()
         elif not start_hidden:
             load_activity(force=True)
@@ -1165,6 +1308,7 @@ def main():
     group.add_argument("--activity", action="store_true", help="read tool and agent health as JSON")
     group.add_argument("--tray", action="store_true", help="start with the card closed")
     group.add_argument("--open", choices=SHORTCUTS, help="open an installed desktop shortcut")
+    group.add_argument("--shelf", choices=("left", "right"), help="show a temporary Mac drop shelf")
     group.add_argument("--handoff", action="store_true", help="open the handoff palette")
     group.add_argument("--reconnect-input", action="store_true", help="restart mouse and keyboard sharing")
     args = parser.parse_args()
@@ -1175,13 +1319,14 @@ def main():
             return 1
         print(json.dumps(read_status()))
         return 0
-    if args.handoff:
+    if args.handoff or args.shelf:
+        name = "handoff" if args.handoff else "shelf-" + args.shelf
         action = command("gdbus", "call", "--session", "--dest", "io.github.niraven.handofffox",
                          "--object-path", "/io/github/niraven/handofffox", "--method",
-                         "org.gtk.Actions.Activate", "handoff", "[]", "{}")
+                         "org.gtk.Actions.Activate", name, "[]", "{}")
         if action.returncode == 0:
             return 0
-        return open_panel(True, show_handoff=True)
+        return open_panel(True, show_handoff=args.handoff, shelf_side=args.shelf)
     if args.activity:
         print(json.dumps(read_activity()))
         return 0
